@@ -19,7 +19,7 @@ jobs:
           - os: windows-latest
             artifact: AvianFire-windows
             files: build/package/out/*.msi
-          - os: macos-14            # macOS Apple Silicon: .dmg (не подписан)
+          - os: macos-latest        # macOS Apple Silicon: .dmg (не подписан); метка macos-14 GitHub больше не поддерживает
             artifact: AvianFire-macos-arm64
             files: build/package/out/*.dmg
           - os: ubuntu-latest       # Linux: .deb
