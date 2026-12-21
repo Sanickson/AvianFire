@@ -17,13 +17,13 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact: AvianFire-windows
+            artifact: windows
             files: build/package/out/*.msi
           - os: macos-latest        # macOS Apple Silicon: .dmg (не подписан); метка macos-14 GitHub больше не поддерживает
-            artifact: AvianFire-macos-arm64
+            artifact: macos-arm64
             files: build/package/out/*.dmg
           - os: ubuntu-latest       # Linux: .deb
-            artifact: AvianFire-linux
+            artifact: linux
             files: build/package/out/*.deb
     runs-on: ${{ matrix.os }}
     steps:
@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact }}
+          name: AvianFire-${{ github.ref_name }}-${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
 
