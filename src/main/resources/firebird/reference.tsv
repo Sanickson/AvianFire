@@ -1,0 +1,515 @@
+# Справочник слов Firebird по версиям (читает FirebirdReference.kt). Колонки через табуляцию:
+#   СЛОВО  ВИД  СУЩЕСТВУЕТ  ЗАРЕЗЕРВИРОВАНО
+# ВИД: keyword (ключевое слово, подсвечивается), type (тип данных), function (встроенная функция, подсвечивается перед скобкой),
+#      word (неключевое слово Firebird: подсвечивается своим цветом и есть в автодополнении, но форматтер регистр не меняет, потому что оно часто бывает именем поля).
+# Диапазоны версий включают обе границы: `3.0-` с 3.0 и дальше, `2.5-3.0` с 2.5 по 3.0, пусто: нигде. Версии: 2.5, 3.0, 4.0, 5.0.
+# Источники: Firebird Language Reference 2.5, 3.0, 4.0, 5.0 (приложение «Reserved Words and Keywords»), таблица RDB$KEYWORDS
+# сервера 5.0.1; функции и типы разнесены по видам вручную. Слово может стоять двумя строками (LEFT: ключевое слово и функция).
+# Из списка документации для 2.5 исправлены ROW_NUMBER (оконные функции с 3.0) и RDB$GET_CONTEXT/RDB$SET_CONTEXT (есть с 2.0).
+ACTIVE	keyword	2.5-	
+ADD	keyword	2.5-	2.5-
+ADMIN	keyword	2.5-	2.5-
+AFTER	keyword	2.5-	
+ALL	keyword	2.5-	2.5-
+ALTER	keyword	2.5-	2.5-
+ALWAYS	keyword	2.5-	
+AND	keyword	2.5-	2.5-
+ANY	keyword	2.5-	2.5-
+AS	keyword	2.5-	2.5-
+ASC	keyword	2.5-	
+ASCENDING	keyword	2.5-	
+AT	keyword	2.5-	2.5-
+AUTONOMOUS	keyword	2.5-	
+BEFORE	keyword	2.5-	
+BEGIN	keyword	2.5-	2.5-
+BETWEEN	keyword	2.5-	2.5-
+BLOCK	keyword	2.5-	
+BODY	keyword	3.0-	
+BOTH	keyword	2.5-	2.5-
+BREAK	keyword	2.5-	
+BY	keyword	2.5-	2.5-
+CASE	keyword	2.5-	2.5-
+CHECK	keyword	2.5-	2.5-
+CLOSE	keyword	2.5-	2.5-
+COLLATE	keyword	2.5-	2.5-
+COLLATION	keyword	2.5-	
+COLUMN	keyword	2.5-	2.5-
+COMMENT	keyword	2.5-	4.0-
+COMMIT	keyword	2.5-	2.5-
+CONNECT	keyword	2.5-	2.5-
+CONSTRAINT	keyword	2.5-	2.5-
+CONTINUE	keyword	3.0-	
+CREATE	keyword	2.5-	2.5-
+CROSS	keyword	2.5-	2.5-
+CURRENT	keyword	2.5-	2.5-
+CURRENT_CONNECTION	keyword	2.5-	2.5-
+CURRENT_DATE	keyword	2.5-	2.5-
+CURRENT_ROLE	keyword	2.5-	2.5-
+CURRENT_TIME	keyword	2.5-	2.5-
+CURRENT_TIMESTAMP	keyword	2.5-	2.5-
+CURRENT_TRANSACTION	keyword	2.5-	2.5-
+CURRENT_USER	keyword	2.5-	2.5-
+CURSOR	keyword	2.5-	2.5-
+DAY	keyword	2.5-	2.5-
+DECLARE	keyword	2.5-	2.5-
+DEFAULT	keyword	2.5-	2.5-
+DEFINER	keyword	4.0-	
+DELETE	keyword	2.5-	2.5-
+DELETING	keyword	2.5-	2.5-
+DESC	keyword	2.5-	
+DESCENDING	keyword	2.5-	
+DETERMINISTIC	keyword	3.0-	3.0-
+DISCONNECT	keyword	2.5-	2.5-
+DISTINCT	keyword	2.5-	2.5-
+DO	keyword	2.5-	
+DOMAIN	keyword	2.5-	
+DROP	keyword	2.5-	2.5-
+ELSE	keyword	2.5-	2.5-
+END	keyword	2.5-	2.5-
+ESCAPE	keyword	2.5-	2.5-
+EXCEPTION	keyword	2.5-	
+EXECUTE	keyword	2.5-	2.5-
+EXISTS	keyword	2.5-	2.5-
+EXIT	keyword	2.5-	
+EXTERNAL	keyword	2.5-	2.5-
+FALSE	keyword	3.0-	3.0-
+FETCH	keyword	2.5-	2.5-
+FILTER	keyword	2.5-	2.5-
+FIRST	keyword	2.5-	
+FOLLOWING	keyword	4.0-	
+FOR	keyword	2.5-	2.5-
+FOREIGN	keyword	2.5-	2.5-
+FROM	keyword	2.5-	2.5-
+FULL	keyword	2.5-	2.5-
+FUNCTION	keyword	2.5-	2.5-
+GDSCODE	keyword	2.5-	2.5-
+GENERATED	keyword	2.5-	
+GENERATOR	keyword	2.5-	
+GLOBAL	keyword	2.5-	2.5-
+GRANT	keyword	2.5-	2.5-
+GROUP	keyword	2.5-	2.5-
+HAVING	keyword	2.5-	2.5-
+HOUR	keyword	2.5-	2.5-
+IDENTITY	keyword	3.0-	
+IF	keyword	2.5-	
+IN	keyword	2.5-	2.5-
+INACTIVE	keyword	2.5-	
+INDEX	keyword	2.5-	2.5-
+INNER	keyword	2.5-	2.5-
+INSENSITIVE	keyword	2.5-	2.5-
+INSERT	keyword	2.5-	2.5-
+INSERTING	keyword	2.5-	2.5-
+INTO	keyword	2.5-	2.5-
+INVOKER	keyword	4.0-	
+IS	keyword	2.5-	2.5-
+JOIN	keyword	2.5-	2.5-
+KEY	keyword	2.5-	
+LAST	keyword	2.5-	
+LATERAL	keyword	4.0-	4.0-
+LEADING	keyword	2.5-	2.5-
+LEAVE	keyword	2.5-	
+LEFT	keyword	2.5-	
+LIKE	keyword	2.5-	2.5-
+LOCAL	keyword	4.0-	4.0-
+LOCK	keyword	2.5-	
+LOCKED	keyword	5.0-	
+LONG	keyword	2.5-	2.5-
+MATCHING	keyword	2.5-	
+MAXIMUM_SEGMENT	keyword	2.5-2.5	2.5-2.5
+MERGE	keyword	2.5-	2.5-
+MINUTE	keyword	2.5-	2.5-
+MONTH	keyword	2.5-	2.5-
+NATURAL	keyword	2.5-	2.5-
+NEW	keyword	2.5-	
+NEXT	keyword	2.5-	
+NO	keyword	2.5-	2.5-
+NOT	keyword	2.5-	2.5-
+NULL	keyword	2.5-	2.5-
+NULLS	keyword	2.5-	
+OF	keyword	2.5-	2.5-
+OFFSET	keyword	3.0-	3.0-
+OLD	keyword	2.5-	
+ON	keyword	2.5-	2.5-
+ONLY	keyword	2.5-	2.5-
+OPEN	keyword	2.5-	2.5-
+OR	keyword	2.5-	2.5-
+ORDER	keyword	2.5-	2.5-
+OUTER	keyword	2.5-	2.5-
+OVER	keyword	2.5-	3.0-
+PACKAGE	keyword	3.0-	
+PARAMETER	keyword	2.5-	2.5-
+PARTITION	keyword	3.0-	
+PLAN	keyword	2.5-	2.5-
+POSITION	keyword	2.5-	2.5-
+POST_EVENT	keyword	2.5-	2.5-
+PRECEDING	keyword	4.0-	
+PRECISION	keyword	2.5-	2.5-
+PRIMARY	keyword	2.5-	2.5-
+PROCEDURE	keyword	2.5-	2.5-
+PUBLICATION	keyword	4.0-	4.0-
+RANGE	keyword	4.0-	
+RDB$DB_KEY	keyword	2.5-	2.5-
+RDB$RECORD_VERSION	keyword	3.0-	3.0-
+RECORD_VERSION	keyword	2.5-	2.5-
+RECREATE	keyword	2.5-	2.5-
+RECURSIVE	keyword	2.5-	2.5-
+REFERENCES	keyword	2.5-	2.5-
+RELEASE	keyword	2.5-	2.5-
+RESETTING	keyword	4.0-	4.0-
+RESTART	keyword	2.5-	
+RETURN	keyword	3.0-	3.0-
+RETURNING	keyword	2.5-	
+RETURNING_VALUES	keyword	2.5-	2.5-
+RETURNS	keyword	2.5-	2.5-
+REVOKE	keyword	2.5-	2.5-
+RIGHT	keyword	2.5-	
+ROLE	keyword	2.5-	
+ROLLBACK	keyword	2.5-	2.5-
+ROW	keyword	3.0-	3.0-
+ROWS	keyword	2.5-	2.5-
+ROW_COUNT	keyword	2.5-	2.5-
+SAVEPOINT	keyword	2.5-	2.5-
+SCHEMA	keyword	2.5-	5.0-
+SCROLL	keyword	3.0-	3.0-
+SECOND	keyword	2.5-	2.5-
+SECURITY	keyword	4.0-	
+SELECT	keyword	2.5-	2.5-
+SENSITIVE	keyword	2.5-	2.5-
+SEQUENCE	keyword	2.5-	
+SET	keyword	2.5-	2.5-
+SIMILAR	keyword	2.5-	2.5-
+SKIP	keyword	2.5-	
+SOME	keyword	2.5-	2.5-
+SQL	keyword	3.0-	
+SQLCODE	keyword	2.5-	2.5-
+SQLSTATE	keyword	2.5-	2.5-
+START	keyword	2.5-	2.5-
+STATEMENT	keyword	2.5-	
+SUSPEND	keyword	2.5-	
+TABLE	keyword	2.5-	2.5-
+THEN	keyword	2.5-	2.5-
+TIES	keyword	4.0-	
+TIMEZONE_HOUR	keyword	4.0-	4.0-
+TIMEZONE_MINUTE	keyword	4.0-	4.0-
+TO	keyword	2.5-	2.5-
+TRAILING	keyword	2.5-	2.5-
+TRANSACTION	keyword	2.5-	
+TRIGGER	keyword	2.5-	2.5-
+TRUE	keyword	3.0-	3.0-
+TYPE	keyword	2.5-	
+UNBOUNDED	keyword	4.0-	4.0-
+UNION	keyword	2.5-	2.5-
+UNIQUE	keyword	2.5-	2.5-
+UNKNOWN	keyword	3.0-	3.0-
+UPDATE	keyword	2.5-	2.5-
+UPDATING	keyword	2.5-	2.5-
+USER	keyword	2.5-	2.5-
+USING	keyword	2.5-	2.5-
+VALUE	keyword	2.5-	2.5-
+VALUES	keyword	2.5-	2.5-
+VARIABLE	keyword	2.5-	2.5-
+VIEW	keyword	2.5-	2.5-
+WHEN	keyword	2.5-	2.5-
+WHERE	keyword	2.5-	2.5-
+WHILE	keyword	2.5-	2.5-
+WINDOW	keyword	4.0-	4.0-
+WITH	keyword	2.5-	2.5-
+WITHOUT	keyword	4.0-	4.0-
+YEAR	keyword	2.5-	2.5-
+BIGINT	type	2.5-	2.5-
+BINARY	type	4.0-	4.0-
+BLOB	type	2.5-	2.5-
+BOOLEAN	type	3.0-	3.0-
+CHAR	type	2.5-	2.5-
+CHARACTER	type	2.5-	2.5-
+DATE	type	2.5-	2.5-
+DEC	type	2.5-	2.5-
+DECFLOAT	type	4.0-	4.0-
+DECIMAL	type	2.5-	2.5-
+DOUBLE	type	2.5-	2.5-
+FLOAT	type	2.5-	2.5-
+INT	type	2.5-	2.5-
+INT128	type	4.0-	4.0-
+INTEGER	type	2.5-	2.5-
+NATIONAL	type	2.5-	2.5-
+NCHAR	type	2.5-	2.5-
+NUMERIC	type	2.5-	2.5-
+REAL	type	2.5-	2.5-
+SEGMENT	type	2.5-	
+SIZE	type	2.5-	
+SMALLINT	type	2.5-	2.5-
+SUB_TYPE	type	2.5-	
+TEXT	type	2.5-	
+TIME	type	2.5-	2.5-
+TIMESTAMP	type	2.5-	2.5-
+VARBINARY	type	4.0-	4.0-
+VARCHAR	type	2.5-	2.5-
+VARYING	type	2.5-	2.5-
+ZONE	type	4.0-	
+ABS	function	2.5-	
+ACOS	function	2.5-	
+ACOSH	function	3.0-	
+ASCII_CHAR	function	2.5-	
+ASCII_VAL	function	2.5-	
+ASIN	function	2.5-	
+ASINH	function	3.0-	
+ATAN	function	2.5-	
+ATAN2	function	2.5-	
+ATANH	function	3.0-	
+AVG	function	2.5-	2.5-
+BIN_AND	function	2.5-	
+BIN_NOT	function	2.5-	
+BIN_OR	function	2.5-	
+BIN_SHL	function	2.5-	
+BIN_SHR	function	2.5-	
+BIN_XOR	function	2.5-	
+BIT_LENGTH	function	2.5-	2.5-
+BLOB_APPEND	function	4.0-	
+CAST	function	2.5-	2.5-
+CEIL	function	2.5-	
+CEILING	function	2.5-	
+CHARACTER_LENGTH	function	2.5-	2.5-
+CHAR_LENGTH	function	2.5-	2.5-
+CHAR_TO_UUID	function	2.5-	
+COALESCE	function	2.5-	
+COMPARE_DECFLOAT	function	4.0-	
+CORR	function	3.0-	3.0-
+COS	function	2.5-	
+COSH	function	2.5-	
+COT	function	2.5-	
+COUNT	function	2.5-	2.5-
+COVAR_POP	function	3.0-	3.0-
+COVAR_SAMP	function	3.0-	3.0-
+CRYPT_HASH	function	4.0-	
+CUME_DIST	function	4.0-	
+DATEADD	function	2.5-	
+DATEDIFF	function	2.5-	
+DECODE	function	2.5-	
+DENSE_RANK	function	3.0-	
+EXP	function	2.5-	
+EXTRACT	function	2.5-	2.5-
+FIRST_VALUE	function	3.0-	
+FLOOR	function	2.5-	
+GEN_ID	function	2.5-	
+GEN_UUID	function	2.5-	
+HASH	function	2.5-	
+HEX_DECODE	function	4.0-	
+HEX_ENCODE	function	4.0-	
+IIF	function	2.5-	
+LAG	function	3.0-	
+LAST_VALUE	function	3.0-	
+LEAD	function	3.0-	
+LEFT	function	2.5-	2.5-
+LIST	function	2.5-	
+LN	function	2.5-	
+LOCALTIME	function	3.0-	4.0-
+LOCALTIMESTAMP	function	3.0-	4.0-
+LOG	function	2.5-	
+LOG10	function	2.5-	
+LOWER	function	2.5-	2.5-
+LPAD	function	2.5-	
+MAKE_DBKEY	function	4.0-	
+MAX	function	2.5-	2.5-
+MIN	function	2.5-	2.5-
+MOD	function	2.5-	
+NORMALIZE_DECFLOAT	function	4.0-	
+NTH_VALUE	function	3.0-	
+NTILE	function	4.0-	
+NULLIF	function	2.5-	
+OCTET_LENGTH	function	2.5-	2.5-
+OVERLAY	function	2.5-	
+PERCENT_RANK	function	4.0-	
+PI	function	2.5-	
+POWER	function	2.5-	
+QUANTIZE	function	4.0-	
+RAND	function	2.5-	
+RANK	function	3.0-	
+RDB$ERROR	function	4.0-	4.0-
+RDB$GET_CONTEXT	function	2.5-	4.0-
+RDB$GET_TRANSACTION_CN	function	4.0-	4.0-
+RDB$RESET_CONTEXT	function	5.0-	
+RDB$ROLE_IN_USE	function	4.0-	4.0-
+RDB$SET_CONTEXT	function	2.5-	4.0-
+RDB$SYSTEM_PRIVILEGE	function	4.0-	4.0-
+REGR_AVGX	function	3.0-	3.0-
+REGR_AVGY	function	3.0-	3.0-
+REGR_COUNT	function	3.0-	3.0-
+REGR_INTERCEPT	function	3.0-	3.0-
+REGR_R2	function	3.0-	3.0-
+REGR_SLOPE	function	3.0-	3.0-
+REGR_SXX	function	3.0-	3.0-
+REGR_SXY	function	3.0-	3.0-
+REGR_SYY	function	3.0-	3.0-
+REPLACE	function	2.5-	
+REVERSE	function	2.5-	
+RIGHT	function	2.5-	2.5-
+ROUND	function	2.5-	
+ROW_NUMBER	function	3.0-	
+RPAD	function	2.5-	
+RSA_DECRYPT	function	4.0-	
+RSA_ENCRYPT	function	4.0-	
+RSA_PRIVATE	function	4.0-	
+RSA_PUBLIC	function	4.0-	
+RSA_SIGN_HASH	function	4.0-	
+RSA_VERIFY_HASH	function	4.0-	
+SIGN	function	2.5-	
+SIN	function	2.5-	
+SINH	function	2.5-	
+SQRT	function	2.5-	
+STDDEV_POP	function	3.0-	3.0-
+STDDEV_SAMP	function	3.0-	3.0-
+SUBSTRING	function	2.5-	
+SUM	function	2.5-	2.5-
+TAN	function	2.5-	
+TANH	function	2.5-	
+TOTALORDER	function	4.0-	
+TRIM	function	2.5-	2.5-
+TRUNC	function	2.5-	
+UNICODE_CHAR	function	5.0-	
+UNICODE_VAL	function	5.0-	
+UPPER	function	2.5-	2.5-
+UUID_TO_CHAR	function	2.5-	
+VAR_POP	function	3.0-	3.0-
+VAR_SAMP	function	3.0-	3.0-
+ABSOLUTE	word	3.0-	
+ACCENT	word	2.5-	
+ACTION	word	2.5-	
+AUTO	word	2.5-	
+BACKUP	word	2.5-	
+BASE64_DECODE	function	4.0-	
+BASE64_ENCODE	function	4.0-	
+BIND	word	4.0-	
+CALLER	word	2.5-	
+CASCADE	word	2.5-	
+CLEAR	word	4.0-	
+COMMITTED	word	2.5-	
+COMMON	word	2.5-	
+COMPUTED	word	2.5-	
+CONDITIONAL	word	2.5-	
+CONNECTIONS	word	4.0-	
+CONSISTENCY	word	4.0-	
+CONTAINING	word	2.5-	
+COUNTER	word	4.0-	
+CSTRING	word	2.5-	
+CTR_BIG_ENDIAN	word	4.0-	
+CTR_LENGTH	word	4.0-	
+CTR_LITTLE_ENDIAN	word	4.0-	
+DATA	word	2.5-	
+DATABASE	word	2.5-	
+DDL	word	3.0-	
+DEBUG	word	4.0-	
+DECRYPT	word	3.0-	
+DECRYPT	function	4.0-	
+DESCRIPTOR	word	2.5-	
+DIFFERENCE	word	2.5-	
+DISABLE	word	4.0-	
+ENABLE	word	4.0-	
+ENCRYPT	word	3.0-	
+ENCRYPT	function	4.0-	
+ENGINE	word	3.0-	
+ENTRY_POINT	word	2.5-	
+EXCESS	word	4.0-	
+EXCLUDE	word	4.0-	
+EXTENDED	word	4.0-	
+FILE	word	2.5-	
+FIRSTNAME	word	2.5-	
+FIRST_DAY	function	4.0-	
+FREE_IT	word	2.5-	
+GRANTED	word	2.5-	
+IDLE	word	4.0-	
+IGNORE	word	2.5-	
+INCLUDE	word	4.0-	
+INCREMENT	word	3.0-	
+INPUT_TYPE	word	2.5-	
+ISOLATION	word	2.5-	
+IV	word	4.0-	
+LASTNAME	word	2.5-	
+LAST_DAY	function	4.0-	
+LEGACY	word	4.0-	
+LENGTH	word	2.5-	
+LEVEL	word	2.5-	
+LIFETIME	word	4.0-	
+LIMBO	word	2.5-	
+LINGER	word	3.0-	
+LPARAM	word	4.0-	
+MANUAL	word	2.5-	
+MAPPING	word	2.5-	
+MATCHED	word	2.5-	
+MAXVALUE	word	2.5-	
+MAXVALUE	function	2.5-	
+MESSAGE	word	4.0-	
+MIDDLENAME	word	2.5-	
+MILLISECOND	word	2.5-	
+MINVALUE	word	2.5-	
+MINVALUE	function	2.5-	
+MODE	word	4.0-	
+MODULE_NAME	word	2.5-	
+NAME	word	3.0-	
+NAMES	word	2.5-	
+NATIVE	word	4.0-	
+NUMBER	word	4.0-	
+OLDEST	word	4.0-	
+OPTIMIZE	word	5.0-	
+OPTION	word	2.5-	
+OS_NAME	word	2.5-	
+OTHERS	word	4.0-	
+OUTPUT_TYPE	word	2.5-	
+OVERFLOW	word	2.5-	
+OVERRIDING	word	4.0-	
+PAD	word	2.5-	
+PAGE	word	2.5-	
+PAGES	word	2.5-	
+PAGE_SIZE	word	2.5-	
+PASSWORD	word	2.5-	
+PKCS_1_5	word	4.0-	
+PLACING	word	2.5-	
+PLUGIN	word	3.0-	
+POOL	word	4.0-	
+PRESERVE	word	2.5-	
+PRIOR	word	3.0-	
+PRIVILEGE	word	4.0-	
+PRIVILEGES	word	2.5-	
+PROTECTED	word	2.5-	
+QUARTER	word	5.0-	
+READ	word	2.5-	
+RELATIVE	word	3.0-	
+REQUESTS	word	2.5-	
+RESERV	word	2.5-	
+RESERVING	word	2.5-	
+RESET	word	4.0-	
+RESTRICT	word	2.5-	
+RETAIN	word	2.5-	
+SALT_LENGTH	word	4.0-	
+SCALAR_ARRAY	word	2.5-	
+SERVERWIDE	word	3.0-	
+SESSION	word	4.0-	
+SHADOW	word	2.5-	
+SHARED	word	2.5-	
+SIGNATURE	word	4.0-	
+SINGULAR	word	2.5-	
+SNAPSHOT	word	2.5-	
+SORT	word	2.5-	
+SOURCE	word	2.5-	
+SPACE	word	2.5-	
+STABILITY	word	2.5-	
+STARTING	word	2.5-	
+STARTS	word	2.5-	
+STATISTICS	word	2.5-	
+SYSTEM	word	4.0-	
+TAGS	word	3.0-	
+TARGET	word	5.0-	
+TEMPORARY	word	2.5-	
+TIMEOUT	word	2.5-	
+TIMEZONE_NAME	word	5.0-	
+TRAPS	word	4.0-	
+TRUSTED	word	3.0-	
+TWO_PHASE	word	2.5-	
+UNCOMMITTED	word	2.5-	
+UNDO	word	2.5-	
+USAGE	word	3.0-	
+WAIT	word	2.5-	
+WEEK	word	2.5-	
+WEEKDAY	word	2.5-	
+WORK	word	2.5-	
+WRITE	word	2.5-	
+YEARDAY	word	2.5-	

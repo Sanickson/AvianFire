@@ -1,0 +1,15 @@
+.gradle/
+build/
+.idea/
+*.iml
+.kotlin/
+.claude/
+.DS_Store
+*.log
+/local.properties
+
+# Локальное, не для публикации: всё, что называется local_* или *.local.* (и папка local/)
+# Приватные заметки, исходники рабочих баз, пути и пароли тестовых серверов.
+local_*
+*.local.*
+local/

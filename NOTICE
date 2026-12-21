@@ -1,0 +1,10 @@
+AvianFire
+Copyright 2026 AvianFire contributors
+
+This product includes software developed by third parties; see their own licenses:
+- Jaybird (Firebird JDBC driver), LGPL-2.1
+- FlatLaf, Apache-2.0
+- AvianFire Sans (шрифт интерфейса по умолчанию) это Roboto (Google, Apache-2.0, https://github.com/googlefonts/roboto) с новым именем семейства; добавлены символы клавиш macOS ⌘ ⌥ ⇧ ⌃, стрелки и др. (Noto Sans Symbols и Symbols 2, SIL OFL 1.1, текст в OFL-Noto-Symbols.txt) и ↵ (Hack, MIT), остальные начертания не менялись: tools/make-avianfire-sans.py, файлы и текст лицензии в src/main/resources/fonts/avianfire-sans
+- AvianFire Mono (шрифт редактора по умолчанию) это изменённый Hack (https://github.com/source-foundry/Hack, v3.003): шаг знака и толщина контуров изменены, сборка tools/make-avianfire-mono.py, файлы в src/main/resources/fonts/avianfire-mono; Hack: MIT и Bitstream Vera License, текст в LICENSE.md рядом со шрифтами
+- RSyntaxTextArea and AutoComplete, BSD-3-Clause
+- kotlinx.serialization, Apache-2.0

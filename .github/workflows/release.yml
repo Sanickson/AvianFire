@@ -1,0 +1,77 @@
+name: Release
+
+# Публичный репозиторий: новая версия (тег vX.Y или vX.Y.Z, его ставит tools/publish.sh) = новая сборка и релиз на GitHub.
+# Вручную: Actions → Release → Run workflow (без релиза); обычные push ничего не запускают.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: AvianFire-windows
+            files: build/package/out/*.msi
+          - os: macos-14            # macOS Apple Silicon: .dmg (не подписан)
+            artifact: AvianFire-macos-arm64
+            files: build/package/out/*.dmg
+          - os: ubuntu-latest       # Linux: .deb
+            artifact: AvianFire-linux
+            files: build/package/out/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Пакеты для сборки .deb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fakeroot
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Восстановление кэша иногда зависает на десятки минут (так было 2026-12-03): через 3 минуты шаг прерывается, сборка идёт без кэша.
+      - uses: gradle/actions/setup-gradle@v5
+        timeout-minutes: 3
+        continue-on-error: true
+
+      - name: Версия в Gradle совпадает с тегом
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          gradle_version=$(./gradlew -q properties | sed -n 's/^version: //p')
+          if [ "v$gradle_version" != "${{ github.ref_name }}" ]; then
+            echo "Тег ${{ github.ref_name }}, а version в build.gradle.kts: $gradle_version"; exit 1
+          fi
+
+      - name: Сборка установщика
+        shell: bash
+        run: ./gradlew packageApp
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Релиз на GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --title "AvianFire ${{ github.ref_name }}" --generate-notes
