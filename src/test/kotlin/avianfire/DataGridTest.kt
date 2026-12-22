@@ -443,8 +443,8 @@ class GridScriptTest {
     fun insertQuotesReservedNamesAndEscapesStrings() {
         val o = ScriptOptions(name = "T", commitEvery = 0)
         assertEquals(
-            "INSERT INTO T (ID, \"VALUE\", AMT, D, TS, B) VALUES (7, 'it''s  \n', 12.50, '2026-10-14', '2026-10-14 13:35:37', NULL);\n" +
-                "INSERT INTO T (ID, \"VALUE\", AMT, D, TS, B) VALUES (8, NULL, NULL, NULL, NULL, NULL);\n",
+            "INSERT INTO T (ID, \"VALUE\", AMT, D, TS, B)\nVALUES (7, 'it''s  \n', 12.50, '2026-10-14', '2026-10-14 13:35:37', NULL);\n" +
+                "INSERT INTO T (ID, \"VALUE\", AMT, D, TS, B)\nVALUES (8, NULL, NULL, NULL, NULL, NULL);\n",
             script(o, fields(), row, nullRow),
         )
     }
@@ -454,7 +454,7 @@ class GridScriptTest {
         val o = ScriptOptions(name = "T", plainControl = true, trimStrings = true, ansiPrefix = true, dateFormat = "dd.MM.yyyy", commitEvery = 0, setNames = "WIN1251")
         val f = fields().filter { it.index in setOf(1, 3, 4) }.also { it.forEach { x -> x.include = true } }
         assertEquals(
-            "SET NAMES WIN1251;\nINSERT INTO T (\"VALUE\", D, TS) VALUES ('it''s', DATE '14.10.2026', TIMESTAMP '2026-10-14 13:35:37');\n",
+            "SET NAMES WIN1251;\nINSERT INTO T (\"VALUE\", D, TS)\nVALUES ('it''s', DATE '14.10.2026', TIMESTAMP '2026-10-14 13:35:37');\n",
             script(o, f, row),
         )
     }
@@ -470,9 +470,9 @@ class GridScriptTest {
     @Test
     fun updateOrInsertAndProcedure() {
         val f = fields(0).also { it.drop(2).forEach { x -> x.include = false } }
-        assertEquals("UPDATE OR INSERT INTO T (ID, \"VALUE\") VALUES (8, NULL) MATCHING (ID);\n",
+        assertEquals("UPDATE OR INSERT INTO T (ID, \"VALUE\")\nVALUES (8, NULL)\nMATCHING (ID);\n",
             script(ScriptOptions(kind = ScriptKind.UPDATE_OR_INSERT, name = "T", commitEvery = 0), f, nullRow))
-        assertEquals("UPDATE OR INSERT INTO T (ID, \"VALUE\") VALUES (8, NULL);\n",
+        assertEquals("UPDATE OR INSERT INTO T (ID, \"VALUE\")\nVALUES (8, NULL);\n",
             script(ScriptOptions(kind = ScriptKind.UPDATE_OR_INSERT, name = "T", commitEvery = 0), fields().also { it.drop(2).forEach { x -> x.include = false } }, nullRow))
         assertEquals("EXECUTE PROCEDURE P (8, NULL);\n",
             script(ScriptOptions(kind = ScriptKind.EXECUTE_PROCEDURE, name = "P", commitEvery = 0), fields().also { it.drop(2).forEach { x -> x.include = false } }, nullRow))
@@ -483,11 +483,12 @@ class GridScriptTest {
         val o = ScriptOptions(name = "T", commitEvery = 2)
         val f = fields().also { it.drop(1).forEach { x -> x.include = false } }
         val rows = (1..5).map { arrayOf<Any?>(it, null, null, null, null, null) }.toTypedArray()
-        assertEquals("INSERT INTO T (ID) VALUES (1);\nINSERT INTO T (ID) VALUES (2);\nCOMMIT;\nINSERT INTO T (ID) VALUES (3);\nINSERT INTO T (ID) VALUES (4);\nCOMMIT;\nINSERT INTO T (ID) VALUES (5);\nCOMMIT;\n", script(o, f, *rows))
+        assertEquals("INSERT INTO T (ID)\nVALUES (1);\nINSERT INTO T (ID)\nVALUES (2);\nCOMMIT;\nINSERT INTO T (ID)\nVALUES (3);\nINSERT INTO T (ID)\nVALUES (4);\nCOMMIT;\nINSERT INTO T (ID)\nVALUES (5);\nCOMMIT;\n", script(o, f, *rows))
         o.executeBlock = true
-        assertEquals("SET TERM ^ ;\nEXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID) VALUES (1);\n  INSERT INTO T (ID) VALUES (2);\nEND^\nSET TERM ; ^\nCOMMIT;\n" +
-            "SET TERM ^ ;\nEXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID) VALUES (3);\n  INSERT INTO T (ID) VALUES (4);\nEND^\nSET TERM ; ^\nCOMMIT;\n" +
-            "SET TERM ^ ;\nEXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID) VALUES (5);\nEND^\nSET TERM ; ^\nCOMMIT;\n", script(o, f, *rows))
+        o.blockRows = 2; o.commitEvery = 1
+        assertEquals("SET TERM ^ ;\nEXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID)\n  VALUES (1);\n  INSERT INTO T (ID)\n  VALUES (2);\nEND^\nCOMMIT^\n" +
+            "EXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID)\n  VALUES (3);\n  INSERT INTO T (ID)\n  VALUES (4);\nEND^\nCOMMIT^\n" +
+            "EXECUTE BLOCK AS\nBEGIN\n  INSERT INTO T (ID)\n  VALUES (5);\nEND^\nCOMMIT^\nSET TERM ; ^\n", script(o, f, *rows))
     }
 
     @Test

@@ -210,13 +210,13 @@ class SettingsDialog(private val frame: java.awt.Window) : JDialog(Ui.modalOwner
 
     init {
         val tabs = JTabbedPane().apply {
-            addTab(t("settings.tab.general"), generalPanel())
-            addTab(t("settings.tab.templates"), templatesPanel())
-            addTab(t("settings.tab.hotkeys"), hotkeysPanel())
+            addTab(t("settings.tab.general"), scrolled(generalPanel()))
+            addTab(t("settings.tab.templates"), scrolled(templatesPanel()))
+            addTab(t("settings.tab.hotkeys"), scrolled(hotkeysPanel()))
             addTab(t("settings.tab.syntax"), syntaxPanel())
-            addTab(t("settings.tab.grid"), gridPanel())
-            addTab(t("settings.tab.notices"), noticesPanel())
-            addTab(t("settings.tab.sftp"), sftpPanel())
+            addTab(t("settings.tab.grid"), scrolled(gridPanel()))
+            addTab(t("settings.tab.notices"), scrolled(noticesPanel()))
+            addTab(t("settings.tab.sftp"), scrolled(sftpPanel()))
         }
         val ok = JButton(t("common.ok")).apply { addActionListener { save() } }
         val cancel = JButton(t("common.cancel")).apply { addActionListener { dispose() } }
@@ -229,6 +229,22 @@ class SettingsDialog(private val frame: java.awt.Window) : JDialog(Ui.modalOwner
         setLocationRelativeTo(frame)
         if (tableModel.rowCount > 0) table.setRowSelectionInterval(0, 0)
         updateEditor()
+    }
+
+    /**
+     * Вкладка с прокруткой: если содержимое не помещается в окно (Windows с другим масштабом или шрифтом), появляется полоса прокрутки,
+     * а если места хватает, содержимое занимает всю высоту окна, как раньше (таблицы и предпросмотр растягиваются).
+     */
+    private fun scrolled(content: JPanel): JScrollPane {
+        val holder = object : JPanel(BorderLayout()), javax.swing.Scrollable {
+            override fun getPreferredScrollableViewportSize() = preferredSize
+            override fun getScrollableUnitIncrement(r: java.awt.Rectangle, o: Int, d: Int) = 16
+            override fun getScrollableBlockIncrement(r: java.awt.Rectangle, o: Int, d: Int) = if (o == javax.swing.SwingConstants.VERTICAL) r.height else r.width
+            override fun getScrollableTracksViewportWidth() = true
+            override fun getScrollableTracksViewportHeight() = (parent?.height ?: 0) >= preferredSize.height
+        }
+        holder.add(content, BorderLayout.CENTER)
+        return JScrollPane(holder, javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER).apply { border = null; verticalScrollBar.unitIncrement = 16 }
     }
 
     private fun refreshHotkeys() {
@@ -484,7 +500,7 @@ class SettingsDialog(private val frame: java.awt.Window) : JDialog(Ui.modalOwner
 
         // блок «Подсветка в тексте»: в строке галочка (если есть) и до двух цветов
         val inText = JPanel(GridBagLayout()).apply {
-            border = BorderFactory.createCompoundBorder(BorderFactory.createTitledBorder(t("editor.inText")), BorderFactory.createEmptyBorder(2, 6, 6, 6))
+            border = BorderFactory.createCompoundBorder(BorderFactory.createTitledBorder(t("editor.inText")), BorderFactory.createEmptyBorder(2, 6, 2, 6))
         }
         var textRow = 0
         fun inTextRow(first: java.awt.Component, vararg colors: Pair<String, List<java.awt.Component>>) {
@@ -550,24 +566,51 @@ class SettingsDialog(private val frame: java.awt.Window) : JDialog(Ui.modalOwner
                 BorderFactory.createLineBorder(javax.swing.UIManager.getColor("Component.borderColor") ?: java.awt.Color.GRAY), BorderFactory.createEmptyBorder(6, 4, 6, 4),
             )
             add(JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply { add(resetAll) }, BorderLayout.NORTH)
-            add(JPanel(BorderLayout()).apply { add(grid, BorderLayout.NORTH) }, BorderLayout.CENTER)
+            // список цветов прокручивается внутри блока, если окно низкое (на Windows с другим масштабом не помещался); при достаточной высоте виден целиком
+            val list = JPanel(BorderLayout()).apply { add(grid, BorderLayout.NORTH) }
+            add(JScrollPane(list, javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER).apply {
+                border = null
+                verticalScrollBar.unitIncrement = 16
+                viewport.isOpaque = false
+                isOpaque = false
+                preferredSize = Dimension(list.preferredSize.width + verticalScrollBar.preferredSize.width, list.preferredSize.height)
+            }, BorderLayout.CENTER)
         }
         val columns = JPanel(BorderLayout(12, 0)).apply {
             add(colors, BorderLayout.WEST)
             add(RTextScrollPane(syntaxPreview), BorderLayout.CENTER)
         }
-        val content = JPanel(BorderLayout(0, 8)).apply {
+        // рамки с заголовком (`TitledBorder`) рисуют линию с небольшим отступом от края компонента; блоки цветов и предпросмотра выравниваем по ней
+        val line = titledLineInsets()
+        columns.border = BorderFactory.createEmptyBorder(0, line.left, 2, line.right)
+        val content = JPanel(BorderLayout(0, 0)).apply {
             add(JPanel(BorderLayout(0, 2)).apply {
+                border = BorderFactory.createEmptyBorder(0, 0, 8, 0)
                 add(fontRow, BorderLayout.NORTH)
                 add(hint(t("editor.font.hint"), 800), BorderLayout.SOUTH)
             }, BorderLayout.NORTH)
             add(columns, BorderLayout.CENTER)
-            add(JPanel(BorderLayout(0, 8)).apply { add(inText, BorderLayout.NORTH); add(suggestions, BorderLayout.SOUTH) }, BorderLayout.SOUTH)
+            // зазор между «Подсветкой в тексте» и «Подсказками» такой же, как между ними и блоком выше
+            add(JPanel(BorderLayout(0, 0)).apply { add(inText, BorderLayout.NORTH); add(suggestions, BorderLayout.SOUTH) }, BorderLayout.SOUTH)
         }
         return JPanel(BorderLayout()).apply {
             border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
             add(content, BorderLayout.CENTER)
         }
+    }
+
+    /** Отступы линии рамки `TitledBorder` от краёв компонента (измеряются отрисовкой: зависят от внешнего вида и масштаба). */
+    private fun titledLineInsets(): Insets {
+        val size = 80
+        val panel = JPanel().apply { border = BorderFactory.createTitledBorder("x"); setSize(size, size) }
+        val img = java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        panel.doLayout(); panel.paint(g); g.dispose()
+        val bg = img.getRGB(size / 2, size / 2)
+        val y = size / 2
+        val left = (0 until size).firstOrNull { img.getRGB(it, y) != bg } ?: 0
+        val right = (0 until size).firstOrNull { img.getRGB(size - 1 - it, y) != bg } ?: 0
+        return Insets(0, left, 0, right)
     }
 
     private fun modifierName() = if (Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx == InputEvent.META_DOWN_MASK) "⌘" else "Ctrl"

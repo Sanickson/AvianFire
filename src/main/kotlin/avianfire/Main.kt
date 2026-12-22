@@ -21,6 +21,7 @@ fun main() {
         window.prepareStart()
         window.isVisible = true
         SingleInstance.onShowRequest { bringToFront(window) }
+        UpdateCheck.checkIfStale()
     }
 }
 

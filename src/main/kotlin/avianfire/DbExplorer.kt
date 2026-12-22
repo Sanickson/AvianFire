@@ -538,6 +538,8 @@ class DbExplorer(
     /** Реестр показан в главном окне (пока не открыты ни база, ни сервер), а не в модальном окне. */
     private var registryInline = false
     private var inlineOpen: JButton? = null
+    /** Кнопка «Открыть» реестра: видна, когда выбрана база (или идёт поиск). */
+    private var openButton: JButton? = null
 
     /**
      * Содержимое окна «Подключения» для встраивания в главное окно: те же разделы, дерево и карточка, что в модальном окне, но без кнопки
@@ -569,7 +571,8 @@ class DbExplorer(
 
     /** Строит реестр: с [dialog] это содержимое модального окна (возвращается оно само), без него встраиваемая панель. */
     private fun buildRegistry(dialog: javax.swing.JDialog?): java.awt.Container {
-        val root = JPanel(BorderLayout())
+        // в модальном окне снизу такой же зазор 4 px, как у главного окна (там это полоса индикатора задач)
+        val root = JPanel(BorderLayout()).apply { if (dialog != null) border = BorderFactory.createEmptyBorder(0, 0, 4, 0) }
         val windowOf: () -> java.awt.Window = { dialog ?: owner }
         registryNotices = dialog?.let { TabNotices(it.contentPane as javax.swing.JComponent, true) }
         val open = JButton(t("menu.openProject")).apply { addActionListener { openChosen() } }
@@ -581,7 +584,7 @@ class DbExplorer(
         (dialog?.layeredPane ?: owner.layeredPane).add(recentPopup, javax.swing.JLayeredPane.POPUP_LAYER)
         fun tool(icon: String, tip: String, action: () -> Unit) = Ui.toolButton(icon, tip, null, null, action)
         val top = JPanel(BorderLayout(8, 0)).apply {
-            border = BorderFactory.createEmptyBorder(10, 10, 6, 10)
+            border = BorderFactory.createEmptyBorder(6, 10, 6, 10)
             add(JPanel(FlowLayout(FlowLayout.LEFT, 2, 0)).apply {
                 add(tool("expand-all", t("registry.expandAll")) { setAllFolders(true) })
                 add(tool("collapse-all", t("registry.collapseAll")) { setAllFolders(false) })
@@ -593,19 +596,14 @@ class DbExplorer(
                 add(tool("new-folder", t("menu.newFolder")) { newFolder(registrySelected()) })
             }, BorderLayout.EAST)
         }
-        val buttons = JPanel(BorderLayout()).apply {
-            // слева перенос баз из IBExpert (значок обычного размера: высота ряда как у «Закрыть» и «Открыть»)
-            add(JPanel(FlowLayout(FlowLayout.LEFT, 2, 6)).apply {
-                border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
-                add(Ui.iconButton("import-ibe", t("menu.importIbe"), null) { onImportIbe() }.apply {
-                    putClientProperty(FlatClientProperties.BUTTON_TYPE, FlatClientProperties.BUTTON_TYPE_TOOLBAR_BUTTON)
-                    isFocusable = false
-                })
-            }, BorderLayout.WEST)
-            add(JPanel(FlowLayout(FlowLayout.RIGHT, 6, 6)).apply {
-                if (dialog != null) add(JButton(t("common.close")).apply { addActionListener { closeRegistry() } })
-                add(open)
-            }, BorderLayout.EAST)
+        // «Открыть» (и «Закрыть» в окне) под карточкой справа, чтобы список баз тянулся до низа окна; для папки «Открыть» скрыта (`updateCard`)
+        openButton = open
+        // низ кнопок на одной линии с нижним краем меню слева и списка баз
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
+            if (dialog != null) add(JButton(t("common.close")).apply { addActionListener { closeRegistry() } })
+            add(open)
+            border = BorderFactory.createEmptyBorder(6, 0, 0, 6)
+            preferredSize = Dimension(0, open.preferredSize.height + 6)
         }
         registryCards.removeAll()
         registryCards.add(JScrollPane(registryTree), "tree")
@@ -629,10 +627,12 @@ class DbExplorer(
             border = BorderFactory.createEmptyBorder()
             minimumSize = Dimension(150, 0)
         }
-        val split = javax.swing.JSplitPane(javax.swing.JSplitPane.HORIZONTAL_SPLIT, registryCards, cardScroll).apply {
+        val cardColumn = JPanel(BorderLayout()).apply { add(cardScroll, BorderLayout.CENTER); add(buttons, BorderLayout.SOUTH) }
+        val split = javax.swing.JSplitPane(javax.swing.JSplitPane.HORIZONTAL_SPLIT, registryCards, cardColumn).apply {
             resizeWeight = 1.0
             isOneTouchExpandable = false
-            border = null
+            // отступ слева от меню такой же, как между поиском и списком; снизу дерево доходит до края, как меню
+            border = BorderFactory.createEmptyBorder(0, 6, 0, 0)
         }
         dbsPage.add(split, BorderLayout.CENTER)
         // ширина карточки изменилась (потянули разделитель): значения с переносом строятся заново под новую ширину
@@ -642,7 +642,6 @@ class DbExplorer(
             }
         })
         updateCard()
-        dbsPage.add(buttons, BorderLayout.SOUTH)
         // слева разделы (как у Termius): базы, прокси, серверы, серверы БД, связка ключей, известные хосты (docs/SERVERS.md)
         ServerTiles.entries = { allEntries() }; ServerTiles.changed = { save(); updateCard() }
         val serversView = ServersView(windowOf, { allEntries() }, { save(); updateCard() }, { s, kind -> closeRegistry(); onOpenServer(s, kind) })
@@ -696,9 +695,15 @@ class DbExplorer(
             // при первом открытии окна «Базы данных», дальше раздел, где были в последний раз
             selectedIndex = navKeys.indexOf(lastNavKey).coerceAtLeast(0)
         }
+        // над меню такой же серый зазор, как внизу окна (полоса индикатора задач), иначе белое меню сливается с заголовком окна
         root.add(JPanel(BorderLayout()).apply {
-            add(nav, BorderLayout.CENTER)
-            border = BorderFactory.createMatteBorder(0, 0, 0, 1, javax.swing.UIManager.getColor("Component.borderColor") ?: Color.LIGHT_GRAY)
+            add(JPanel(BorderLayout()).apply {
+                add(nav, BorderLayout.CENTER)
+                add(UpdateBadge(), BorderLayout.SOUTH)
+                // рамка со всех сторон, как у дерева объектов базы
+                border = BorderFactory.createLineBorder(javax.swing.UIManager.getColor("Component.borderColor") ?: Color.LIGHT_GRAY)
+            }, BorderLayout.CENTER)
+            border = BorderFactory.createEmptyBorder(4, 0, 0, 0)
             preferredSize = Dimension(200, 0)
         }, BorderLayout.WEST)
         root.add(pages, BorderLayout.CENTER)
@@ -1010,6 +1015,7 @@ class DbExplorer(
     private fun updateCard() {
         cardPanel.removeAll()
         val node = registrySelected()
+        openButton?.isVisible = node?.userObject is DbEntry || (node == null && searchQuery.isNotEmpty())
         fun at(c: Component, y: Int, span: Int = 2, top: Int = 0) =
             cardPanel.add(c.also { it.minimumSize = Dimension(0, it.minimumSize.height) }, GridBagConstraints().apply { gridx = 0; gridy = y; gridwidth = span; anchor = GridBagConstraints.NORTHWEST; fill = GridBagConstraints.HORIZONTAL; weightx = 1.0; insets = Insets(top, 0, 0, 0) })
         when (val obj = node?.userObject) {
@@ -1813,6 +1819,8 @@ class DbExplorer(
             item(t("menu.registerDb")) { registerDb(node) }
             item(t("menu.createDb")) { createDb(node) }
             item(t("menu.newFolder")) { newFolder(node) }
+            menu.addSeparator()
+            item(t("menu.importIbe"), Icons.action("import-ibe")) { onImportIbe() }
         } else if (menu.componentCount == 0) {
             projectEntry?.let { entry -> projectMenu(entry).components.toList().forEach { menu.add(it) } }
         }

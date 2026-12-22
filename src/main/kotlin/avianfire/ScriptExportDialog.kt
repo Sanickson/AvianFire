@@ -105,6 +105,7 @@ class ScriptExportDialog(owner: Component?, private val grid: DataGrid) :
     private val timeFormat = JTextField(prefs.timeFormat, 12)
     private val ansi = JCheckBox(t("script.opt.ansi")).apply { isSelected = prefs.ansiPrefix }
     private val executeBlock = JCheckBox(t("script.opt.block")).apply { isSelected = prefs.executeBlock }
+    private val blockRows = JSpinner(SpinnerNumberModel(prefs.blockRows.coerceIn(1, 1000), 1, 1000, 10)).apply { isEnabled = prefs.executeBlock }
     private val commitEvery = JSpinner(SpinnerNumberModel(prefs.commitEvery, 0, 1_000_000, 100))
     private val setNames = JComboBox(arrayOf(t("script.opt.noSetNames"), "WIN1251", "UTF8")).apply {
         selectedIndex = when (prefs.setNames) { "WIN1251" -> 1; "UTF8" -> 2; else -> 0 }
@@ -179,19 +180,32 @@ class ScriptExportDialog(owner: Component?, private val grid: DataGrid) :
             add(box, GridBagConstraints().apply { gridx = 0; gridy = y; gridwidth = 2; anchor = GridBagConstraints.WEST; insets = Insets(4, 0, 4, 0) })
             y++
         }
-        fun row(label: String, field: Component) {
-            add(JLabel(label), GridBagConstraints().apply { gridx = 0; gridy = y; anchor = GridBagConstraints.WEST; insets = Insets(4, 0, 4, 12) })
+        fun row(label: JLabel, field: Component) {
+            add(label, GridBagConstraints().apply { gridx = 0; gridy = y; anchor = GridBagConstraints.WEST; insets = Insets(4, 0, 4, 12) })
             add(field, GridBagConstraints().apply { gridx = 1; gridy = y; anchor = GridBagConstraints.WEST; weightx = 1.0; insets = Insets(4, 0, 4, 0) })
             y++
         }
+        fun row(label: String, field: Component) = row(JLabel(label), field)
         check(plainControl)
         check(trimStrings)
-        row(t("script.opt.date"), dateFormat)
+        // поля форматов не должны сжиматься до узкой полоски, когда ячейке не хватает места
+        listOf(dateFormat, dateTimeFormat, timeFormat).forEach { it.minimumSize = it.preferredSize }
+        row(t("script.opt.date"), JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { add(dateFormat); add(javax.swing.Box.createHorizontalStrut(6)); add(formatInfo()) })
         row(t("script.opt.dateTime"), dateTimeFormat)
         row(t("script.opt.time"), timeFormat)
         check(ansi)
-        check(executeBlock)
-        row(t("script.opt.commit"), commitEvery)
+        executeBlock.addActionListener { blockRows.isEnabled = executeBlock.isSelected }
+        add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { add(executeBlock); add(javax.swing.Box.createHorizontalStrut(8)); add(JLabel(t("script.opt.blockRows"))); add(javax.swing.Box.createHorizontalStrut(8)); add(blockRows) },
+            GridBagConstraints().apply { gridx = 0; gridy = y; gridwidth = 2; anchor = GridBagConstraints.WEST; insets = Insets(4, 0, 4, 0) })
+        y++
+        // с блоками число считает блоки, без них записи: при переключении значения меняются местами (у блоков по умолчанию 1: после каждого)
+        val commitLabel = JLabel(t(if (executeBlock.isSelected) "script.opt.commit.blocks" else "script.opt.commit"))
+        var otherCommit = if (executeBlock.isSelected) 500 else 1
+        executeBlock.addActionListener {
+            commitLabel.text = t(if (executeBlock.isSelected) "script.opt.commit.blocks" else "script.opt.commit")
+            val now = (commitEvery.value as Number).toInt(); commitEvery.value = otherCommit; otherCommit = now
+        }
+        row(commitLabel, commitEvery)
         row(t("script.opt.setNames"), setNames)
         add(JLabel("<html><div style='width:540px'>" + t("script.opt.note") + "</div></html>").apply { foreground = java.awt.Color.GRAY },
             GridBagConstraints().apply { gridx = 0; gridy = y; gridwidth = 2; anchor = GridBagConstraints.WEST; insets = Insets(10, 0, 0, 0) })
@@ -207,23 +221,39 @@ class ScriptExportDialog(owner: Component?, private val grid: DataGrid) :
         nameLabel.text = if (ScriptKind.entries[kind.selectedIndex] == ScriptKind.EXECUTE_PROCEDURE) t("script.name.procedure") else t("script.name.table")
     }
 
+    /** Кнопка «i» рядом с форматами: по нажатию окошко с описанием шаблонов даты и времени. */
+    private fun formatInfo() = JButton(Icons.info(false)).apply {
+        isFocusable = false; isBorderPainted = false; isContentAreaFilled = false
+        margin = Insets(0, 2, 0, 2); toolTipText = t("script.opt.formats.tip")
+        cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+        addActionListener {
+            val popup = javax.swing.JPopupMenu()
+            popup.add(JLabel("<html><body style='width: 420px'>" + t("script.opt.formats.help") + "</body></html>").apply { border = BorderFactory.createEmptyBorder(8, 12, 10, 12) })
+            popup.show(this, width + 4, 0)
+        }
+    }
+
     private fun options(): ScriptOptions = ScriptOptions(
         kind = ScriptKind.entries[kind.selectedIndex], name = nameField.text.trim(),
         plainControl = plainControl.isSelected, trimStrings = trimStrings.isSelected,
         dateFormat = dateFormat.text.trim(), dateTimeFormat = dateTimeFormat.text.trim(), timeFormat = timeFormat.text.trim(),
-        ansiPrefix = ansi.isSelected, executeBlock = executeBlock.isSelected, commitEvery = (commitEvery.value as Number).toInt(),
+        ansiPrefix = ansi.isSelected, executeBlock = executeBlock.isSelected, commitEvery = (commitEvery.value as Number).toInt(), blockRows = (blockRows.value as Number).toInt(),
         setNames = when (setNames.selectedIndex) { 1 -> "WIN1251"; 2 -> "UTF8"; else -> "" },
     )
 
     private fun run() {
         val o = options()
-        ScriptPrefs.options = ScriptOptions(o.kind, "", o.plainControl, o.trimStrings, o.dateFormat, o.dateTimeFormat, o.timeFormat, o.ansiPrefix, o.executeBlock, o.commitEvery, o.setNames)
+        ScriptPrefs.options = ScriptOptions(o.kind, "", o.plainControl, o.trimStrings, o.dateFormat, o.dateTimeFormat, o.timeFormat, o.ansiPrefix, o.executeBlock, o.commitEvery, o.setNames, o.blockRows)
         ScriptPrefs.target = target.selectedIndex
         ScriptPrefs.kind = kind.selectedIndex
         ScriptPrefs.encoding = encoding.selectedIndex
         GridScript.validate(o, model.fields)?.let {
             JOptionPane.showMessageDialog(this, it, t("script.title"), JOptionPane.WARNING_MESSAGE)
             return
+        }
+        if (o.kind == ScriptKind.UPDATE_OR_INSERT && model.fields.none { it.key }) {
+            val answer = JOptionPane.showConfirmDialog(this, t("script.warn.noMatching"), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE)
+            if (answer != JOptionPane.OK_OPTION) return
         }
         val data = grid.exportData(scopePanel.scope)
         if (data.rows.isEmpty()) {

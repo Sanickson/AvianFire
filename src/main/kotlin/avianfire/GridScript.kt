@@ -31,11 +31,13 @@ class ScriptOptions(
     var commitEvery: Int = 500,
     /** Строка `SET NAMES …` в начале скрипта (пусто: не писать). */
     var setNames: String = "",
+    /** Сколько записей кладётся в один `EXECUTE BLOCK`. */
+    var blockRows: Int = GridScript.BLOCK_ROWS,
 )
 
 /** Генерация скрипта из данных таблицы результата: INSERT, UPDATE, UPDATE OR INSERT и EXECUTE PROCEDURE. */
 object GridScript {
-    /** Сколько записей кладётся в один `EXECUTE BLOCK`. */
+    /** Записей в одном `EXECUTE BLOCK` по умолчанию. */
     const val BLOCK_ROWS = 50
 
     private val simpleName = Regex("[A-Z_][A-Z0-9_$]*")
@@ -102,11 +104,11 @@ object GridScript {
         fun value(f: ScriptField) = lit.of(f.column, row[f.index])
         val included = fields.filter { it.include }
         return when (o.kind) {
-            ScriptKind.INSERT -> "INSERT INTO ${o.name} (${included.joinToString(", ") { identifier(it.column.label) }}) VALUES (${included.joinToString(", ") { value(it) }});"
+            ScriptKind.INSERT -> "INSERT INTO ${o.name} (${included.joinToString(", ") { identifier(it.column.label) }})\nVALUES (${included.joinToString(", ") { value(it) }});"
             ScriptKind.UPDATE_OR_INSERT -> {
                 val matching = fields.filter { it.key }
-                "UPDATE OR INSERT INTO ${o.name} (${included.joinToString(", ") { identifier(it.column.label) }}) VALUES (${included.joinToString(", ") { value(it) }})" +
-                    (if (matching.isEmpty()) "" else " MATCHING (${matching.joinToString(", ") { identifier(it.column.label) }})") + ";"
+                "UPDATE OR INSERT INTO ${o.name} (${included.joinToString(", ") { identifier(it.column.label) }})\nVALUES (${included.joinToString(", ") { value(it) }})" +
+                    (if (matching.isEmpty()) "" else "\nMATCHING (${matching.joinToString(", ") { identifier(it.column.label) }})") + ";"
             }
             ScriptKind.UPDATE -> {
                 val set = included.joinToString(", ") { "${identifier(it.column.label)} = ${value(it)}" }
@@ -114,40 +116,44 @@ object GridScript {
                     val v = value(it)
                     if (v == "NULL") "${identifier(it.column.label)} IS NULL" else "${identifier(it.column.label)} = $v"
                 }
-                "UPDATE ${o.name} SET $set WHERE $where;"
+                "UPDATE ${o.name}\nSET $set\nWHERE $where;"
             }
             ScriptKind.EXECUTE_PROCEDURE -> "EXECUTE PROCEDURE ${o.name}" + (if (included.isEmpty()) "" else " (${included.joinToString(", ") { value(it) }})") + ";"
         }
     }
 
-    /** Пишет весь скрипт: `SET NAMES`, операторы (по одному или блоками `EXECUTE BLOCK`) и `COMMIT` после каждых N записей и в конце. */
+    /**
+     * Пишет весь скрипт: `SET NAMES`, операторы (по одному или блоками `EXECUTE BLOCK`) и `COMMIT`.
+     * Без блоков `COMMIT` идёт после каждых `commitEvery` записей, с блоками: после каждых `commitEvery` блоков (1: после каждого блока); в конце всегда, если не 0.
+     */
     fun write(o: ScriptOptions, fields: List<ScriptField>, rows: List<Array<Any?>>, out: Appendable, cancelled: () -> Boolean = { false }) {
         val lit = Literals(o)
         if (o.setNames.isNotBlank()) out.append("SET NAMES ").append(o.setNames.trim()).append(";\n")
+        val blocks = o.executeBlock
+        if (blocks && rows.isNotEmpty()) out.append("SET TERM ^ ;\n")
         var inBlock = 0
         var sinceCommit = 0
+        val commit = if (blocks) "COMMIT^\n" else "COMMIT;\n"
         fun closeBlock() {
-            if (inBlock > 0) { out.append("END^\nSET TERM ; ^\n"); inBlock = 0 }
+            if (inBlock == 0) return
+            out.append("END^\n"); inBlock = 0
+            if (o.commitEvery > 0 && ++sinceCommit >= o.commitEvery) { out.append(commit); sinceCommit = 0 }
         }
         rows.forEachIndexed { i, row ->
             if (i % 1000 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
             val st = statement(o, fields, row, lit)
-            if (o.executeBlock) {
-                if (inBlock == 0) out.append("SET TERM ^ ;\nEXECUTE BLOCK AS\nBEGIN\n")
-                out.append("  ").append(st).append('\n')
+            if (blocks) {
+                if (inBlock == 0) out.append("EXECUTE BLOCK AS\nBEGIN\n")
+                out.append(st.lines().joinToString("\n") { "  $it" }).append('\n')
                 inBlock++
-                if (inBlock >= BLOCK_ROWS) closeBlock()
+                if (inBlock >= o.blockRows.coerceAtLeast(1)) closeBlock()
             } else {
                 out.append(st).append('\n')
-            }
-            sinceCommit++
-            if (o.commitEvery > 0 && sinceCommit >= o.commitEvery) {
-                closeBlock()
-                out.append("COMMIT;\n")
-                sinceCommit = 0
+                if (o.commitEvery > 0 && ++sinceCommit >= o.commitEvery) { out.append(commit); sinceCommit = 0 }
             }
         }
         closeBlock()
-        if (o.commitEvery > 0 && sinceCommit > 0) out.append("COMMIT;\n")
+        if (o.commitEvery > 0 && sinceCommit > 0) out.append(commit)
+        if (blocks && rows.isNotEmpty()) out.append("SET TERM ; ^\n")
     }
 }

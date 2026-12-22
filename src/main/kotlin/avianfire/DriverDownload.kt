@@ -27,7 +27,7 @@ object DriverDownloads {
     val all: List<DownloadableDriver> = listOf(jaybird5)
 
     /** Прокси из `HTTPS_PROXY` (без пароля), иначе стандартный выбор Java (свойства `https.proxyHost` и `https.proxyPort`). */
-    private fun proxySelector(): java.net.ProxySelector {
+    internal fun proxySelector(): java.net.ProxySelector {
         val raw = System.getenv("HTTPS_PROXY") ?: System.getenv("https_proxy")
         val uri = raw?.takeIf { it.isNotBlank() }?.let { runCatching { URI(if ("://" in it) it else "http://$it") }.getOrNull() }
         return if (uri?.host != null) java.net.ProxySelector.of(java.net.InetSocketAddress(uri.host, if (uri.port > 0) uri.port else 8080)) else java.net.ProxySelector.getDefault()

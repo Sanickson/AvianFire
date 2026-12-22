@@ -1603,6 +1603,7 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
         helpMenu = JMenu(t("menu.help")).apply {
             add(menuItem(t("menu.settings")) { SettingsDialog(this@MainWindow).isVisible = true })
             add(menuItem(t("menu.backgroundTasks")) { backgroundBar.showWindow(null) })
+            add(menuItem(t("menu.update")) { UpdateDialog(this@MainWindow).isVisible = true })
             addSeparator()
             add(menuItem(t("menu.about")) { showAbout() })
         }

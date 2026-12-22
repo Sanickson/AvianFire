@@ -14,8 +14,8 @@ group = "avianfire"
 // на самом теге 1.1, дальше 1.1.1, 1.1.2 и так далее; без git или без тега просто 1.1.
 // В публичном репозитории истории нет, поэтому tools/publish.sh подставляет сюда готовое значение (fixedVersion).
 // Попадает в version.properties (AppVersion.kt), имя jar и пакеты jpackage.
-val baseVersion = "1.1"
-val fixedVersion: String? = "1.1.11"
+val baseVersion = "1.2"
+val fixedVersion: String? = "1.2"
 fun commitsSinceBaseTag(): Int? = try {
     val p = ProcessBuilder("git", "rev-list", "--count", "v$baseVersion..HEAD").directory(rootDir).redirectErrorStream(true).start()
     val text = p.inputStream.bufferedReader().readText().trim()
@@ -55,7 +55,7 @@ application {
 }
 
 val versionDir = layout.buildDirectory.dir("generated/version")
-val writeVersion by tasks.registering {
+val writeVersion = tasks.register("writeVersion") {
     val out = versionDir.map { it.file("avianfire-version.properties") }
     val v = project.version.toString()
     inputs.property("version", v)
@@ -112,14 +112,14 @@ fun sameVersionUpgradeResources(root: File, run: (Array<String>) -> Unit): File 
     return dir
 }
 
-val packageIcons by tasks.registering(JavaExec::class) {
+val packageIcons = tasks.register<JavaExec>("packageIcons") {
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("avianfire.IconExport")
     args(packageDir.get().dir("icons").asFile.absolutePath)
     outputs.dir(packageDir.get().dir("icons"))
 }
 
-val packageApp by tasks.registering {
+val packageApp = tasks.register("packageApp") {
     group = "distribution"
     description = "Собирает приложение с собственной JVM и установщик для текущей ОС (результат в build/package/out)"
     dependsOn(tasks.installDist, packageIcons)

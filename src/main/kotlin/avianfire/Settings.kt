@@ -204,10 +204,14 @@ class Settings(
     var showTabs: Boolean = true,
     var notices: NoticeSettings = NoticeSettings(),
     var sftp: SftpSettings = SftpSettings(),
+    /** При запуске проверять на GitHub, нет ли новой версии (`UpdateCheck`). */
+    var checkUpdates: Boolean = true,
+    /** Версия, о которой не напоминать (плашка обновления её не показывает); пусто: ничего не пропущено. */
+    var skippedVersion: String = "",
 ) {
     fun copy() = Settings(
         language, author, templateKey, templates.map { it.copy() }.toMutableList(), hotkeys.toMutableMap(), syntaxColors.toMutableMap(),
-        editorOccurrences, occurrenceColor, literalColor, runHistorySize, sqlHistorySize, lastDirs.toMutableMap(), restoreWorkspace, tabsPlacement, fetchChunk, maxResultRows, grid.copy(), formatIndent, formatKeywords, formatTypes, formatFunctions, formatConstants, formatObjects, objectLists.toMutableMap(), connectTimeoutSeconds, templateDateFormat, templateTimeFormat, editorFontFamily, editorFontSize, uiFontFamily, uiFontSize, registryBounds, editorBlocks, currentLineColor, indentGrid, gridStep, gridAlpha, gridStyle, autoCompleteDelay, autoCompleteChars, closeCleanTransaction, afterNoResult, closeSide, fieldOrder, tabAsSpaces, tabWidth, showTabs, notices.copy(), sftp.copy(),
+        editorOccurrences, occurrenceColor, literalColor, runHistorySize, sqlHistorySize, lastDirs.toMutableMap(), restoreWorkspace, tabsPlacement, fetchChunk, maxResultRows, grid.copy(), formatIndent, formatKeywords, formatTypes, formatFunctions, formatConstants, formatObjects, objectLists.toMutableMap(), connectTimeoutSeconds, templateDateFormat, templateTimeFormat, editorFontFamily, editorFontSize, uiFontFamily, uiFontSize, registryBounds, editorBlocks, currentLineColor, indentGrid, gridStep, gridAlpha, gridStyle, autoCompleteDelay, autoCompleteChars, closeCleanTransaction, afterNoResult, closeSide, fieldOrder, tabAsSpaces, tabWidth, showTabs, notices.copy(), sftp.copy(), checkUpdates, skippedVersion,
     )
 
     /** Показывать во вкладке-списке все объекты вида [kind] (по умолчанию все только исключения). */
