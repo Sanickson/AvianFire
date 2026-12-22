@@ -26,6 +26,8 @@ jobs:
             artifact: linux
             files: build/package/out/*.deb
     runs-on: ${{ matrix.os }}
+    # Лимит считается от начала работы задания (ожидание раннера macOS в него не входит): зависшая сборка падает, а не висит шесть часов.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -47,14 +49,25 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          gradle_version=$(./gradlew -q properties | sed -n 's/^version: //p')
+          # Maven Central иногда отвечает 429 (лимит запросов с адресов раннеров GitHub): пробуем до трёх раз с паузой.
+          for attempt in 1 2 3; do
+            if props=$(./gradlew -q properties); then break; fi
+            [ "$attempt" = 3 ] && exit 1
+            echo "Gradle не смог получить свойства (попытка $attempt), повтор через 30 с"; sleep 30
+          done
+          gradle_version=$(printf '%s\n' "$props" | sed -n 's/^version: //p')
           if [ "v$gradle_version" != "${{ github.ref_name }}" ]; then
             echo "Тег ${{ github.ref_name }}, а version в build.gradle.kts: $gradle_version"; exit 1
           fi
 
       - name: Сборка установщика
         shell: bash
-        run: ./gradlew packageApp
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew packageApp && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "Сборка не удалась (попытка $attempt), повтор через 30 с"; sleep 30
+          done
 
       - uses: actions/upload-artifact@v6
         with:
