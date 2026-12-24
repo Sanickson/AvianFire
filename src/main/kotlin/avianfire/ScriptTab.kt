@@ -10,16 +10,32 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JToolBar
 import javax.swing.SwingUtilities
-import javax.swing.text.BadLocationException
 import java.awt.BorderLayout
-
-private const val MAX_DONE_MARKS = 3000
 
 /**
  * Скрипт до такой длины (в символах) разбирается сам; больший только по кнопке «Всё равно разобрать»: скорость зависит от компьютера, а разбор
  * занимает память. Предел условный: 10 миллионов символов с большим запасом покрывают скрипт отказа от UDF по всей базе (4–5 миллионов).
  */
 internal const val AUTO_PARSE_LIMIT = 10_000_000
+
+/**
+ * Сколько байт кучи нужно на разбор скрипта в расчёте на один символ текста (замер на скрипте 142 млн символов: около 1,8 ГБ, то есть
+ * ~13 байт на символ: текст в UTF-16, тексты операторов, копии при очистке, структура).
+ */
+internal const val PARSE_BYTES_PER_CHAR = 14L
+
+/** Хватит ли свободной кучи на разбор текста из [length] символов; зависит от памяти, выданной JVM этому компьютеру. */
+internal fun parseFitsInMemory(length: Int, rt: Runtime = Runtime.getRuntime()): Boolean {
+    fun free() = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+    val need = length * PARSE_BYTES_PER_CHAR
+    if (need <= free()) return true
+    if (need > rt.maxMemory()) return false
+    System.gc() // занято может быть мусором, который ещё не собран
+    return need <= free()
+}
+
+/** Сколько самых долгих операторов остаётся в ходе выполнения длинного скрипта (скрипт короче виден целиком). */
+internal const val PROGRESS_TOP = 100
 
 /** Сколько объектов одного вида читается из базы за одно обращение при сравнении скрипта. */
 internal const val COMPARE_BATCH = 128
@@ -97,8 +113,6 @@ class ScriptTab(
     private var failedOffset: Int?
         get() = failedPos?.offset
         set(value) { failedPos = value?.let { runCatching { editor.document.createPosition(it) }.getOrNull() } }
-    /** Число уже помеченных зелёным выполненных операторов. */
-    private var doneMarks = 0
     private val openFileButton = Ui.toolButton("open", t("file.open.here"), HotkeyAction.OPEN_FILE, t("file.open.here.tip")) { openFileHere() }
     private val saveFileButton = Ui.toolButton("save", t("file.save"), HotkeyAction.SAVE, t("file.save.tip")) { saveFile(false) }
     private val resumeButton = Ui.toolButton("resume", t("sql.resume"), null, t("sql.resume.tip")) { run(failedOffset) }
@@ -188,6 +202,7 @@ class ScriptTab(
     }
 
     private fun parseAnyway() {
+        if (!parseFitsInMemory(editor.text.length)) return rebuildOutline()
         parseBigAllowed = true
         rebuildOutline()
     }
@@ -200,6 +215,14 @@ class ScriptTab(
     private fun rebuildOutline() {
         val text = editor.text
         val gen = ++parseGeneration
+        if (!parseFitsInMemory(text.length)) {
+            // на этом компьютере памяти не хватит: разбор не предлагается (без дерева скрипт всё равно выполняется)
+            parsed = null
+            outlineTree.model = javax.swing.tree.DefaultTreeModel(javax.swing.tree.DefaultMutableTreeNode())
+            val maxMb = Runtime.getRuntime().maxMemory() / (1 shl 20)
+            showOutlineMessage(t("outline.noMemory", "%.1f".format(text.length / 1_000_000.0), "$maxMb"), button = false, busy = false)
+            return parsedChanged()
+        }
         if (text.length > AUTO_PARSE_LIMIT && !parseBigAllowed) {
             parsed = null
             outlineTree.model = javax.swing.tree.DefaultTreeModel(javax.swing.tree.DefaultMutableTreeNode())
@@ -232,6 +255,7 @@ class ScriptTab(
     }
 
     private fun applyOutline(text: String, categories: List<OutlineCategory>) {
+        val lines = LineIndex(text)
         val root = javax.swing.tree.DefaultMutableTreeNode()
         for (c in categories) {
             val cat = javax.swing.tree.DefaultMutableTreeNode(c)
@@ -240,7 +264,7 @@ class ScriptTab(
                     cat.add(javax.swing.tree.DefaultMutableTreeNode(g.statements[0]))
                 } else {
                     val group = javax.swing.tree.DefaultMutableTreeNode(g)
-                    g.statements.forEach { s -> group.add(javax.swing.tree.DefaultMutableTreeNode(OutlineStatement(t("outline.line", lineOf(text, s.offset)), s.offset, s.start, s.end, s.textEnd))) }
+                    g.statements.forEach { s -> group.add(javax.swing.tree.DefaultMutableTreeNode(OutlineStatement(t("outline.line", lines.lineOf(s.offset)), s.offset, s.start, s.end, s.textEnd))) }
                     cat.add(group)
                 }
             }
@@ -257,8 +281,6 @@ class ScriptTab(
     }
 
     private fun isOtherGroup(node: Any?) = ((node as? javax.swing.tree.DefaultMutableTreeNode)?.parent as? javax.swing.tree.DefaultMutableTreeNode)?.let { (it.userObject as? OutlineCategory)?.kind == null } == true
-
-    private fun lineOf(text: String, offset: Int) = text.substring(0, offset.coerceIn(0, text.length)).count { it == '\n' } + 1
 
     /** Дерево выбирает оператор само (место ошибки): щелчком это не считается, курсор в тексте не двигается. */
     private var syncingOutline = false
@@ -396,34 +418,84 @@ class ScriptTab(
         }
     }
 
-    /** Помечает начало выполненного оператора скрипта зелёным (не больше [MAX_DONE_MARKS], чтобы длинный скрипт не тормозил). */
-    private fun markDone(stmt: SqlStatement) {
-        if (doneMarks >= MAX_DONE_MARKS) return
-        try {
-            editor.addLineHighlight(editor.getLineOfOffset(stmt.offset), Color(0xE3F4E3))
-            doneMarks++
-        } catch (_: BadLocationException) {
+    /** Запись хода выполнения; [keep]: ошибка или событие, такие записи не вытесняются. */
+    private class ProgressRow(val ms: Long, val keep: Boolean, val time: String, val result: String, val sql: String, val detail: String)
+
+    private val progressRows = ArrayList<ProgressRow>()
+    private var progressTop = 0
+    private var progressEvents = 0
+    private var progressTotal = 0
+    /** Время выполнения запусков, вошедших в ход (настоящее, от начала запуска до его конца; у отдельных операторов миллисекунды обрезаются до целых и быстрые дают 0). */
+    private var progressWallMs = 0L
+    private var runStartedAt = 0L
+    private val progressSummary = JLabel().apply { border = javax.swing.BorderFactory.createEmptyBorder(5, 8, 5, 8); isVisible = false }
+
+    /**
+     * Ход выполнения скрипта, только в этой вкладке и в памяти (в `sql-history.json` скрипты не пишутся: длинный скрипт вытеснил бы из неё
+     * запросы, а его текст и так лежит в файле). Показаны операторы по порядку выполнения; если их больше [PROGRESS_TOP], остаются [PROGRESS_TOP]
+     * самых долгих (самый быстрый вытесняется, как только приходит более долгий) и все ошибки, а над таблицей итог по всем операторам.
+     * Скрипт короче [PROGRESS_TOP] операторов виден целиком. Пока скрипт выполняется, вкладка закрыта накладкой, поэтому записи только
+     * копятся в памяти, а таблица и итог строятся один раз, когда накладка убрана ([runningChanged]): интерфейс во время выполнения
+     * журналом не занят совсем. Перед новым запуском ход очищается ([clearProgress]).
+     */
+    private fun addProgress(time: String, ms: Long, result: String, sql: String, detail: String, failed: Boolean, event: Boolean) {
+        val keep = failed || event
+        var text = detail
+        if (event) progressEvents++ else {
+            progressTotal++
+            text = t("sql.progress.statement", progressTotal.toString()) + "\n" + detail
+            if (!keep && progressTop >= PROGRESS_TOP) {
+                var slowestOut = -1
+                var min = Long.MAX_VALUE
+                for (i in progressRows.indices) progressRows[i].let { if (!it.keep && it.ms < min) { min = it.ms; slowestOut = i } }
+                if (ms <= min) { if (!running) showProgress(); return }
+                progressRows.removeAt(slowestOut)
+                progressTop--
+            }
+        }
+        progressRows += ProgressRow(ms, keep, time, result, sql, text)
+        if (!keep) progressTop++
+        if (!running) showProgress()
+    }
+
+    override fun runningChanged(running: Boolean) {
+        if (!running) {
+            if (runStartedAt != 0L) progressWallMs += System.currentTimeMillis() - runStartedAt
+            runStartedAt = 0L
+            showProgress()
         }
     }
 
-    /**
-     * Ход выполнения скрипта: по порядку выполнения (новое внизу), только в этой вкладке и в памяти. В общую историю базы
-     * (`sql-history.json`) не пишется: длинный скрипт вытеснил бы из неё запросы, а его текст и так лежит в файле. Число записей не
-     * ограничено, иначе у длинного скрипта пропали бы первые операторы; перед новым запуском ход очищается ([clearProgress]).
-     */
-    private fun addProgress(time: String, ms: Long, result: String, sql: String, detail: String) {
-        val row = historySql.size
-        pushHistoryRow(row, time, ms, result, sql, detail)
-        fitHistoryColumns()
-        historyTable.setRowSelectionInterval(row, row)
-        historyTable.scrollRectToVisible(historyTable.getCellRect(row, 0, true))
+    /** Переносит накопленный ход выполнения в таблицу и пишет итог над ней. */
+    private fun showProgress() {
+        clearHistoryRows()
+        for ((i, r) in progressRows.withIndex()) pushHistoryRow(i, r.time, r.ms, r.result, r.sql, r.detail)
+        refreshHistory()
+        // ход виден целиком: выбрана последняя запись (на длинном скрипте выбор не ставится, список состоит из самых долгих)
+        if (progressTotal <= PROGRESS_TOP && progressRows.isNotEmpty()) {
+            val last = progressRows.size - 1
+            selectHistoryRow(last)
+        }
+        progressSummary.isVisible = progressTotal > 0
+        if (progressTotal == 0) return
+        val wall = progressWallMs
+        // как время в накладке выполнения: м:сс или ч:мм:сс; короче секунды в миллисекундах
+        val sec = wall / 1000
+        val time = if (wall < 1000) "$wall ${t("sql.col.ms")}" else if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60) else "%d:%02d".format(sec / 60, sec % 60)
+        val shown = progressRows.size - progressEvents
+        progressSummary.text = "<html>" + (if (shown < progressTotal) t("sql.progress.summary.top", progressTotal.toString(), time, progressTop.toString())
+            else t("sql.progress.summary", progressTotal.toString(), time)) + "</html>"
     }
 
     private fun clearProgress() {
-        historySql.clear()
-        historyDetails.clear()
-        historyModel.rowCount = 0
-        showHistoryDetail()
+        clearHistoryRows()
+        progressRows.clear()
+        progressTop = 0
+        progressEvents = 0
+        progressTotal = 0
+        progressWallMs = 0
+        progressSummary.isVisible = false
+        refreshHistory()
     }
 
     // ---------- точки расширения ----------
@@ -439,7 +511,7 @@ class ScriptTab(
     override fun statementsToRun(selected: String?): List<SqlStatement>? =
         ScriptParser.parse(selected ?: editor.text, if (selected != null) editor.selectionStart else 0)
 
-    override fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String) = addProgress(time, ms, result, sql, detail)
+    override fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String, failed: Boolean, event: Boolean) = addProgress(time, ms, result, sql, detail, failed, event)
 
     override val readsAll: Boolean get() = true
     override fun banner() = ddlBanner
@@ -490,7 +562,7 @@ class ScriptTab(
     override val showsResult: Boolean get() = false
 
     override fun runStarting(resume: Boolean) {
-        if (!resume) doneMarks = 0
+        runStartedAt = System.currentTimeMillis()
         failedOffset = null
         if (!resume) clearProgress()
     }
@@ -509,8 +581,6 @@ class ScriptTab(
     override fun afterRun(failed: Failed?, readRest: Boolean) {
         if (failed == null && dirty) SwingUtilities.invokeLater { askFinishScript() }
     }
-
-    override fun stepDone(stmt: SqlStatement) = markDone(stmt)
 
     override fun statementFailed(stmt: SqlStatement) {
         failedOffset = stmt.offset
@@ -534,6 +604,8 @@ class ScriptTab(
 
     // последним: вкладки и кнопки собираются из полей выше
     init {
+        stopButton.tipName = t("sql.stop.script")
+        stopButton.tipDetail = t("sql.stop.script.tip")
         val bannerReopen = javax.swing.JButton(t("menu.reopenConnections")).apply { isFocusable = false }
         val bannerClose = javax.swing.JButton("×").apply { isFocusable = false }
         bannerReopen.addActionListener { ddlBanner.isVisible = false; reopenConnections() }
@@ -595,6 +667,7 @@ class ScriptTab(
         pages.addTab(t("sql.tab.compare"), null, JPanel(BorderLayout()).apply { add(comparePanel) }, TabTips.text("sql.compare"))
         // вместо общей истории ход выполнения: что сделал каждый оператор последнего запуска (только в этой вкладке)
         addHistoryTab("sql.tab.progress", "sql.progress")
+        historyHolder.add(progressSummary, BorderLayout.NORTH)
         showOutline()
         finishInit()
     }

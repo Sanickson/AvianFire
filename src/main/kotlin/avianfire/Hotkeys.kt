@@ -20,7 +20,7 @@ import java.awt.FlowLayout
 
 /**
  * Действия с горячими клавишами. Сочетания по умолчанию (Mod = Cmd на macOS, Ctrl на остальных ОС) можно
- * переопределить в настройках; список для пользователя в `docs/HOTKEYS.md`.
+ * переопределить в настройках; список для пользователя в `readme/HOTKEYS.md`.
  */
 enum class HotkeyAction(val key: Int, val shift: Boolean = false, val useMod: Boolean = true, val alt: Boolean = false) {
     RUN_COMPILE(KeyEvent.VK_ENTER),

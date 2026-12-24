@@ -47,7 +47,12 @@ fun focusLater(action: () -> Unit) {
 /** Подсказки вкладок внутри объекта: полное описание и, если у вкладки есть горячая клавиша, её сочетание в скобках. */
 object TabTips {
     fun text(key: String?, hotkey: HotkeyAction? = null): String? =
-        key?.let { "<html>" + t("tab.tip.$it").replace("&", "&amp;").replace("<", "&lt;") + (hotkey?.let { h -> " (" + Hotkeys.html(Hotkeys.display(h)) + ")" } ?: "") + "</html>" }
+        key?.let {
+            // перенос строки в тексте подсказки это <br>; если строк несколько, первая жирная (заголовок)
+            val lines = t("tab.tip.$it").split('\n').map { l -> l.replace("&", "&amp;").replace("<", "&lt;") }
+            val body = if (lines.size > 1) "<b>" + lines[0] + "</b><br>" + lines.drop(1).joinToString("<br>") else lines[0]
+            "<html>" + body + (hotkey?.let { h -> " (" + Hotkeys.html(Hotkeys.display(h)) + ")" } ?: "") + "</html>"
+        }
 }
 
 /** Любая вкладка рабочей области, привязанная к зарегистрированной БД. */

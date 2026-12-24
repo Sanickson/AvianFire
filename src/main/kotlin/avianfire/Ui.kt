@@ -186,7 +186,7 @@ object Ui {
         mapOf(
             t("action.add") to "add", t("action.edit") to "edit", t("action.delete") to "delete", t("menu.moveUp") to "up", t("menu.moveDown") to "down",
             t("action.apply") to "commit", t("action.refresh") to "refresh", t("menu.refresh") to "refresh", t("copy.cell") to "copy", t("copy.row") to "copy", t("copy.all") to "copy",
-            t("menu.copyName") to "copy", t("history.copySql") to "copy", t("action.copy") to "copy", t("action.open") to "open", t("menu.open") to "open",
+            t("menu.copyName") to "copy", t("action.copy") to "copy", t("action.open") to "open", t("menu.open") to "open",
             t("action.save") to "save", t("action.compile") to "compile", t("routine.run") to "run", t("sql.run") to "run", t("sql.stop") to "stop",
             t("sql.commit") to "commit", t("sql.rollback") to "rollback", t("menu.dropObject") to "delete", t("menu.removeFromList") to "delete",
             t("menu.deleteFolder") to "delete", t("menu.properties") to "edit", t("menu.rename") to "edit", t("monitor.kill") to "delete",

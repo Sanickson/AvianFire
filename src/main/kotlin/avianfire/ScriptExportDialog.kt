@@ -241,7 +241,11 @@ class ScriptExportDialog(owner: Component?, private val grid: DataGrid) :
         setNames = when (setNames.selectedIndex) { 1 -> "WIN1251"; 2 -> "UTF8"; else -> "" },
     )
 
+    /** Идёт запись: повторный запуск не нужен. */
+    private var busy = false
+
     private fun run() {
+        if (busy) return
         val o = options()
         ScriptPrefs.options = ScriptOptions(o.kind, "", o.plainControl, o.trimStrings, o.dateFormat, o.dateTimeFormat, o.timeFormat, o.ansiPrefix, o.executeBlock, o.commitEvery, o.setNames, o.blockRows)
         ScriptPrefs.target = target.selectedIndex
@@ -255,66 +259,97 @@ class ScriptExportDialog(owner: Component?, private val grid: DataGrid) :
             val answer = JOptionPane.showConfirmDialog(this, t("script.warn.noMatching"), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE)
             if (answer != JOptionPane.OK_OPTION) return
         }
+        var file: File? = null
+        if (toFile) {
+            if (this.file.text.isBlank()) return
+            val f = File(this.file.text.trim())
+            if (f.exists() && JOptionPane.showConfirmDialog(this, t("export.overwrite", f.name), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
+            f.parentFile?.let { SettingsStore.rememberDir("export", it) }
+            file = f
+        }
         val data = grid.exportData(scopePanel.scope)
-        if (data.rows.isEmpty()) {
+        if (!data.hasTail && data.rows.isEmpty()) {
             JOptionPane.showMessageDialog(this, t("export.empty"), t("script.title"), JOptionPane.INFORMATION_MESSAGE)
             return
         }
-        if (toFile) toFile(o, data) else toText(o, data)
+        if (file != null) toFile(o, data, file) else toText(o, data)
     }
 
     private fun toText(o: ScriptOptions, data: ExportData) {
-        if (data.rows.size > BIG_TEXT && JOptionPane.showConfirmDialog(this, t("script.big", data.rows.size), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
-        val text = StringBuilder().also { GridScript.write(o, model.fields, data.rows, it) }.toString()
-        if (targets[target.selectedIndex] == t("script.target.editor")) {
-            grid.openScript?.invoke(text)
-        } else {
-            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
-            grid.setInfoTemporary(t("script.copied", data.rows.size))
+        // число строк «до конца» неизвестно: предупреждение без числа
+        val known = if (data.hasTail) null else data.rows.size
+        if ((known == null || known > BIG_TEXT) &&
+            JOptionPane.showConfirmDialog(this, if (known != null) t("script.big", known) else t("script.big.unknown"), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
+        busy = true
+        ExportRunner.run(this, t("script.title"), data, { cancelled, progress ->
+            val sb = StringBuilder()
+            val count = GridScript.write(o, model.fields, data.sequence().asIterable(), sb, cancelled, progress)
+            sb.toString() to count
+        }) { r ->
+            busy = false
+            r.onSuccess { (text, count) ->
+                if (targets[target.selectedIndex] == t("script.target.editor")) {
+                    openInEditor(text)
+                    return@onSuccess
+                } else {
+                    java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+                    grid.setInfoTemporary(t("script.copied", count))
+                }
+                dispose()
+            }.onFailure {
+                if (it !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this, it.message ?: it.toString(), t("script.title"), JOptionPane.ERROR_MESSAGE)
+            }
         }
-        dispose()
     }
 
-    private fun toFile(o: ScriptOptions, data: ExportData) {
-        if (file.text.isBlank()) return
-        val target = File(file.text.trim())
-        if (target.exists() && JOptionPane.showConfirmDialog(this, t("export.overwrite", target.name), t("script.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
-        target.parentFile?.let { SettingsStore.rememberDir("export", it) }
+    /**
+     * Текст в редакторе вставляется в потоке интерфейса, иначе нельзя (документ Swing), и на скрипте в десятки мегабайт это секунды без
+     * отклика (редактор размечает каждую строку). Поэтому перед вставкой короткое окно объясняет, что происходит; оно рисуется до начала вставки.
+     */
+    private fun openInEditor(text: String) {
+        if (text.length < BIG_OPEN) {
+            grid.openScript?.invoke(text)
+            dispose()
+            return
+        }
+        val notice = JDialog(this, t("script.title")).apply {
+            contentPane.add(JLabel(t("script.opening", "%.0f".format(text.length / 1_000_000.0))).apply { border = BorderFactory.createEmptyBorder(16, 20, 16, 20) })
+            defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
+            pack()
+            setLocationRelativeTo(this@ScriptExportDialog)
+            isVisible = true
+        }
+        javax.swing.Timer(150) {
+            grid.openScript?.invoke(text)
+            notice.dispose()
+            dispose()
+        }.apply { isRepeats = false; start() }
+    }
+
+    private fun toFile(o: ScriptOptions, data: ExportData, target: File) {
         val bom = encoding.selectedIndex == 0
         val charset = java.nio.charset.Charset.forName(encodings[encoding.selectedIndex].second)
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val progress = JDialog(this, t("script.title"), ModalityType.APPLICATION_MODAL).apply {
-            contentPane.layout = BorderLayout(0, 8)
-            contentPane.add(JLabel(t("export.running", data.rows.size)).apply { border = BorderFactory.createEmptyBorder(12, 16, 0, 16) }, BorderLayout.NORTH)
-            contentPane.add(JProgressBar().apply { isIndeterminate = true; border = BorderFactory.createEmptyBorder(0, 16, 0, 16) }, BorderLayout.CENTER)
-            contentPane.add(JPanel(FlowLayout(FlowLayout.RIGHT)).apply { add(JButton(t("common.cancel")).apply { addActionListener { cancelled.set(true) } }) }, BorderLayout.SOUTH)
-            defaultCloseOperation = DO_NOTHING_ON_CLOSE
-            setSize(360, 140)
-            setLocationRelativeTo(this@ScriptExportDialog)
-        }
-        val worker = object : SwingWorker<Unit, Unit>() {
-            override fun doInBackground() {
-                java.io.OutputStreamWriter(target.outputStream().buffered(), charset).use { w ->
-                    if (bom) w.write("﻿")
-                    GridScript.write(o, model.fields, data.rows, w) { cancelled.get() }
-                }
+        busy = true
+        ExportRunner.run(this, t("script.title"), data, { cancelled, progress ->
+            java.io.OutputStreamWriter(target.outputStream().buffered(), charset).use { w ->
+                if (bom) w.write("\uFEFF")
+                GridScript.write(o, model.fields, data.sequence().asIterable(), w, cancelled, progress)
             }
-
-            override fun done() {
-                progress.dispose()
-                val failure = runCatching { get() }.exceptionOrNull()?.let { it.cause ?: it }
-                if (failure != null) {
-                    runCatching { target.delete() }
-                    if (failure !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this@ScriptExportDialog, failure.message ?: failure.toString(), t("script.title"), JOptionPane.ERROR_MESSAGE)
-                    return
-                }
-                grid.setInfoTemporary(t("export.saved", data.rows.size, target.name))
+        }) { r ->
+            busy = false
+            r.onSuccess { count ->
+                grid.setInfoTemporary(t("export.saved", count, target.name))
                 dispose()
+            }.onFailure {
+                runCatching { target.delete() }
+                if (it !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this, it.message ?: it.toString(), t("script.title"), JOptionPane.ERROR_MESSAGE)
             }
         }
-        worker.execute()
-        progress.isVisible = true
     }
 
-    private companion object { const val BIG_TEXT = 100_000 }
+    private companion object {
+        const val BIG_TEXT = 100_000
+        /** От скольких символов текст, открываемый в редакторе, сопровождается окном «открывается». */
+        const val BIG_OPEN = 5_000_000
+    }
 }

@@ -26,14 +26,17 @@ import javax.swing.plaf.LayerUI
  * разной тяжести) и появляется после трёх секунд и двух выполненных операторов, подпись говорит «примерно».
  */
 class RunOverlay(private val color: () -> Color? = { null }) : LayerUI<JComponent>() {
-    private var active = false
+    @Volatile private var active = false
     private var layer: JLayer<*>? = null
     private var lengths = IntArray(0)
+
+    /** Сумма длин первых k операторов: объём выполненного считается без прохода по списку на каждой отрисовке. */
+    private var prefix = LongArray(1)
     private var totalChars = 0L
-    private var index = 0
-    private var preview = ""
+    @Volatile private var index = 0
+    @Volatile private var preview = ""
     private var startedAt = 0L
-    private var stepStartedAt = 0L
+    @Volatile private var stepStartedAt = 0L
     private var shown = 0.0
     private var phase = 0.0
 
@@ -47,7 +50,8 @@ class RunOverlay(private val color: () -> Color? = { null }) : LayerUI<JComponen
     /** Скрипт начал выполняться: [lengths] это длины текстов операторов в порядке выполнения. */
     fun start(lengths: List<Int>) {
         this.lengths = lengths.toIntArray()
-        totalChars = lengths.sumOf { it.toLong() }.coerceAtLeast(1)
+        prefix = LongArray(this.lengths.size + 1).also { p -> for (k in this.lengths.indices) p[k + 1] = p[k] + this.lengths[k] }
+        totalChars = prefix.last().coerceAtLeast(1)
         index = 0
         preview = ""
         shown = 0.0
@@ -58,13 +62,15 @@ class RunOverlay(private val color: () -> Color? = { null }) : LayerUI<JComponen
         layer?.repaint()
     }
 
-    /** Начался оператор с номером [i] (с нуля); [sql] его текст для строки под полосой. */
+    /**
+     * Начался оператор с номером [i] (с нуля); [sql] его текст для строки под полосой. Вызывается из рабочего потока на каждом операторе:
+     * только запоминает состояние, перерисовывает таймер накладки (событие потока интерфейса на оператор забило бы очередь на длинном скрипте).
+     */
     fun step(i: Int, sql: String) {
         if (!active) return
-        index = i
         stepStartedAt = System.currentTimeMillis()
         preview = sql.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        layer?.repaint()
+        index = i
     }
 
     fun stop() {
@@ -91,7 +97,7 @@ class RunOverlay(private val color: () -> Color? = { null }) : LayerUI<JComponen
         else super.eventDispatched(e, l)
     }
 
-    private fun doneChars(): Long { var s = 0L; for (k in 0 until index.coerceAtMost(lengths.size)) s += lengths[k]; return s }
+    private fun doneChars(): Long = prefix[index.coerceIn(0, prefix.size - 1)]
 
     override fun paint(g: Graphics, c: JComponent) {
         super.paint(g, c)

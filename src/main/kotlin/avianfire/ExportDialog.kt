@@ -203,22 +203,42 @@ class ExportDialog(owner: Component?, private val grid: DataGrid, private val na
         ExportPrefs.decimal = decimal.text
     }
 
+    /** Идёт запись: повторный запуск не нужен. */
+    private var busy = false
+
     private fun run() {
+        if (busy) return
         remember()
+        var file: File? = null
+        if (target == ExportTarget.FILE) {
+            if (destination.text.isBlank()) return
+            val f = File(destination.text.trim())
+            if (f.exists() && JOptionPane.showConfirmDialog(this, t("export.overwrite", f.name), t("export.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
+            f.parentFile?.let { SettingsStore.rememberDir("export", it) }
+            file = f
+        }
         val data = grid.exportData(scopePanel.scope)
-        if (data.rows.isEmpty()) {
+        if (!data.hasTail && data.rows.isEmpty()) {
             JOptionPane.showMessageDialog(this, t("export.empty"), t("export.title"), JOptionPane.INFORMATION_MESSAGE)
             return
         }
         val formats = formats()
-        if (target == ExportTarget.CLIPBOARD) {
-            clipboard(data, formats)
-        } else {
-            file(data, formats)
+        if (file != null) file(file, data, formats) else clipboard(data, formats)
+    }
+
+    /** В буфер обмена текстом, HTML и JSON нужен весь список: остаток запроса сначала читается в память (в фоне, с окном хода). */
+    private fun clipboard(data: ExportData, formats: ExportFormats) {
+        if (!data.hasTail) return putOnClipboard(data, formats)
+        busy = true
+        ExportRunner.run(this, t("export.title"), data, { cancelled, progress -> data.drained(cancelled, progress) }) { r ->
+            busy = false
+            r.onSuccess { putOnClipboard(it, formats) }.onFailure {
+                if (it !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this, it.message ?: it.toString(), t("export.title"), JOptionPane.ERROR_MESSAGE)
+            }
         }
     }
 
-    private fun clipboard(data: ExportData, formats: ExportFormats) {
+    private fun putOnClipboard(data: ExportData, formats: ExportFormats) {
         val header = clipHeader.isSelected
         val options = GridExport.TextOptions(header, plainControl.isSelected, quoteStrings.isSelected, crlf.isSelected)
         val clip = java.awt.Toolkit.getDefaultToolkit().systemClipboard
@@ -236,53 +256,32 @@ class ExportDialog(owner: Component?, private val grid: DataGrid, private val na
         dispose()
     }
 
-    private fun file(data: ExportData, formats: ExportFormats) {
-        val target = File(destination.text.trim())
-        if (destination.text.isBlank()) return
-        if (target.exists() && JOptionPane.showConfirmDialog(this, t("export.overwrite", target.name), t("export.title"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
-        target.parentFile?.let { SettingsStore.rememberDir("export", it) }
+    private fun file(target: File, data: ExportData, formats: ExportFormats) {
         val header = fileHeader.isSelected
         val csv = isCsv
         val sep = when (delimiter.selectedIndex) { 0 -> ';'; 1 -> ','; else -> '\t' }
         val bom = encoding.selectedIndex == 0
         val charset = java.nio.charset.Charset.forName(encodings[encoding.selectedIndex].second)
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val progress = JDialog(this, t("export.title"), ModalityType.APPLICATION_MODAL).apply {
-            contentPane.layout = BorderLayout(0, 8)
-            contentPane.add(JLabel(t("export.running", data.rows.size)).apply { border = BorderFactory.createEmptyBorder(12, 16, 0, 16) }, BorderLayout.NORTH)
-            contentPane.add(JProgressBar().apply { isIndeterminate = true; border = BorderFactory.createEmptyBorder(0, 16, 0, 16) }, BorderLayout.CENTER)
-            contentPane.add(JPanel(FlowLayout(FlowLayout.RIGHT)).apply { add(JButton(t("common.cancel")).apply { addActionListener { cancelled.set(true) } }) }, BorderLayout.SOUTH)
-            defaultCloseOperation = DO_NOTHING_ON_CLOSE
-            setSize(360, 140)
-            setLocationRelativeTo(this@ExportDialog)
-        }
-        val worker = object : SwingWorker<Unit, Unit>() {
-            override fun doInBackground() {
-                target.outputStream().buffered().use { out ->
-                    if (csv) {
-                        val w = java.io.OutputStreamWriter(out, charset)
-                        if (bom) w.write("﻿")
-                        GridExport.csv(data, w, sep, header, formats) { cancelled.get() }
-                        w.flush()
-                    } else {
-                        GridExport.xlsx(data, out, header) { cancelled.get() }
-                    }
+        busy = true
+        ExportRunner.run(this, t("export.title"), data, { cancelled, progress ->
+            target.outputStream().buffered().use { out ->
+                if (csv) {
+                    val w = java.io.OutputStreamWriter(out, charset)
+                    if (bom) w.write("\uFEFF")
+                    GridExport.csv(data, w, sep, header, formats, cancelled, progress).also { w.flush() }
+                } else {
+                    GridExport.xlsx(data, out, header, cancelled, progress)
                 }
             }
-
-            override fun done() {
-                progress.dispose()
-                val failure = runCatching { get() }.exceptionOrNull()?.let { it.cause ?: it }
-                if (failure != null) {
-                    runCatching { target.delete() }
-                    if (failure !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this@ExportDialog, (failure.message ?: failure.toString()), t("export.title"), JOptionPane.ERROR_MESSAGE)
-                    return
-                }
-                grid.setInfoTemporary(t("export.saved", data.rows.size, target.name))
+        }) { r ->
+            busy = false
+            r.onSuccess { count ->
+                grid.setInfoTemporary(t("export.saved", count, target.name))
                 dispose()
+            }.onFailure {
+                runCatching { target.delete() }
+                if (it !is java.util.concurrent.CancellationException) JOptionPane.showMessageDialog(this, it.message ?: it.toString(), t("export.title"), JOptionPane.ERROR_MESSAGE)
             }
         }
-        worker.execute()
-        progress.isVisible = true
     }
 }

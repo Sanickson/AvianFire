@@ -17,6 +17,25 @@ class OutlineCategory(val kind: Kind?, val objects: List<OutlineObject>, val oth
     val otherGroups: List<OutlineObject> get() = other.groupBy { it.label }.map { (label, list) -> OutlineObject(label, list) }
 }
 
+/** Начала строк текста: номер строки по смещению находится двоичным поиском, а не подсчётом `\n` от начала (иначе разбор больших скриптов квадратичный). */
+class LineIndex(text: String) {
+    private val starts: IntArray
+
+    init {
+        var count = 1
+        for (c in text) if (c == '\n') count++
+        starts = IntArray(count)
+        var k = 1
+        for (i in text.indices) if (text[i] == '\n') starts[k++] = i + 1
+    }
+
+    /** Номер строки (с 1), в которой лежит [offset]. */
+    fun lineOf(offset: Int): Int {
+        val i = java.util.Arrays.binarySearch(starts, offset.coerceAtLeast(0))
+        return if (i >= 0) i + 1 else -i - 1
+    }
+}
+
 /** Структура скрипта по видам объектов: что именно он создаёт, меняет и удаляет. */
 object ScriptOutline {
     private val head = Regex(
@@ -97,6 +116,8 @@ object ScriptOutline {
     fun build(statements: List<SqlStatement>, source: String? = null): List<OutlineCategory> {
         val byKind = LinkedHashMap<Kind, LinkedHashMap<String, MutableList<OutlineStatement>>>()
         val other = ArrayList<OutlineStatement>()
+        val lines = source?.let { LineIndex(it) }
+        val blockHead = Regex("^execute\\s+block\\b", RegexOption.IGNORE_CASE)
         for (raw in statements) {
             val s = SqlStatement(raw.text, raw.offset + codeStart(raw.text))
             val text = DependencyOps.clean(s.text).trim()
@@ -107,9 +128,9 @@ object ScriptOutline {
                 continue
             }
             if (m == null) {
-                val isBlock = Regex("^execute\\s+block\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                val isBlock = blockHead.containsMatchIn(text)
                 val label = if (isBlock) {
-                    "Execute block" + (source?.let { " (${t("outline.line", it.substring(0, s.offset.coerceIn(0, it.length)).count { c -> c == '\n' } + 1)})" } ?: "")
+                    "Execute block" + (lines?.let { " (${t("outline.line", it.lineOf(s.offset.coerceIn(0, source.length)))})" } ?: "")
                 } else {
                     oneLine(withoutComments(s.text).ifBlank { s.text }, 80)
                 }

@@ -11,10 +11,57 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /** С какими строками работает выгрузка. */
-enum class ExportScope { CURRENT, SELECTED, ALL }
+/** FULL: все строки запроса до конца: загруженные и затем непрочитанные из открытого курсора, которые читаются прямо во время записи ([RowTail]). */
+enum class ExportScope { CURRENT, SELECTED, ALL, FULL }
 
-/** Что выгружается: столбцы в порядке на экране и значения строк в том же порядке. */
-class ExportData(val columns: List<GridColumn>, val rows: List<Array<Any?>>)
+/**
+ * Непрочитанный остаток запроса: строки берутся из открытого курсора по одной во время записи, в таблицу не добавляются.
+ * [read] вызывается из потока записи и возвращает null, когда строк больше нет; [cancelRead] прерывает запрос с любого потока;
+ * [finishRead] вызывается в потоке интерфейса после записи (курсор закрывается), его параметр: остаток прочитан до конца.
+ */
+class RowTail(private val read: () -> Array<Any?>?, private val cancelRead: () -> Unit, private val finishRead: (ended: Boolean) -> Unit) {
+    @Volatile private var ended = false
+
+    fun next(): Array<Any?>? = read().also { if (it == null) ended = true }
+    fun cancel() = cancelRead()
+    fun finish() = finishRead(ended)
+
+    /** Те же строки с выбором и порядком столбцов по [columns] (номера столбцов модели). */
+    fun mapped(columns: List<Int>) = RowTail({ next()?.let { r -> Array(columns.size) { r[columns[it]] } } }, cancelRead, finishRead)
+}
+
+/**
+ * Что выгружается: столбцы в порядке на экране и значения строк в том же порядке. У выгрузки «до конца» после [rows] идёт остаток
+ * запроса ([openTail]): его читают по ходу записи ([sequence]), поэтому число строк заранее неизвестно ([hasTail]).
+ */
+class ExportData(val columns: List<GridColumn>, val rows: List<Array<Any?>>, private val openTail: (() -> RowTail?)? = null) {
+    private var tail: RowTail? = null
+    val hasTail: Boolean get() = openTail != null
+
+    /** Открывает остаток запроса (в потоке интерфейса, перед записью); без него выгружаются только [rows]. */
+    fun open() { if (tail == null) tail = openTail?.invoke() }
+    fun cancel() { tail?.cancel() }
+
+    /** Закрывает остаток запроса (в потоке интерфейса, после записи, успешной или нет). */
+    fun close() { tail?.finish(); tail = null }
+
+    /** Все строки по порядку: сначала загруженные, затем остаток запроса. */
+    fun sequence(): Sequence<Array<Any?>> = sequence {
+        yieldAll(rows)
+        val t = tail
+        if (t != null) while (true) yield(t.next() ?: break)
+    }
+
+    /** Все строки в памяти: для приёмников, которым нужен список целиком (текст, HTML и JSON в буфер обмена). */
+    fun drained(cancelled: () -> Boolean, progress: (Int) -> Unit): ExportData {
+        val all = ArrayList<Array<Any?>>()
+        sequence().forEachIndexed { i, r ->
+            if (i % 1000 == 0) { progress(i); if (cancelled()) throw java.util.concurrent.CancellationException() }
+            all.add(r)
+        }
+        return ExportData(columns, all)
+    }
+}
 
 /** Как записывать значения в текстовых форматах (CSV, текст, HTML); Excel и JSON пишут значения с типами. */
 class ExportFormats(
@@ -49,20 +96,26 @@ class ExportFormats(
 
 /** Записывает выгрузку; [cancelled] проверяется по ходу работы, при отмене бросается [java.util.concurrent.CancellationException]. */
 object GridExport {
-    private fun check(cancelled: () -> Boolean, i: Int) {
-        if (i % 1000 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
+    private fun check(cancelled: () -> Boolean, i: Int, progress: (Int) -> Unit = {}) {
+        if (i % 1000 == 0) {
+            progress(i)
+            if (cancelled()) throw java.util.concurrent.CancellationException()
+        }
     }
 
     // ---------- CSV ----------
 
-    fun csv(data: ExportData, out: java.io.Writer, delimiter: Char, header: Boolean, formats: ExportFormats, cancelled: () -> Boolean = { false }) {
+    fun csv(data: ExportData, out: java.io.Writer, delimiter: Char, header: Boolean, formats: ExportFormats, cancelled: () -> Boolean = { false }, progress: (Int) -> Unit = {}): Int {
         fun cell(s: String) = if (s.any { it == delimiter || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
         if (header) out.write(data.columns.joinToString(delimiter.toString()) { cell(it.label) } + "\r\n")
-        data.rows.forEachIndexed { i, row ->
-            check(cancelled, i)
+        var n = 0
+        data.sequence().forEachIndexed { i, row ->
+            check(cancelled, i, progress)
             out.write(data.columns.indices.joinToString(delimiter.toString()) { cell(formats.text(data.columns[it], row[it])) })
             out.write("\r\n")
+            n = i + 1
         }
+        return n
     }
 
     // ---------- буфер обмена: текст, HTML, JSON ----------
@@ -202,9 +255,10 @@ object GridExport {
      * Книга Excel без сторонних библиотек: числа, даты, логические значения пишутся с типами, строки как текст.
      * Заголовок жирный, закреплён и с автофильтром. Целые больше 2^53 пишутся текстом, чтобы Excel не потерял цифры.
      */
-    fun xlsx(data: ExportData, out: OutputStream, header: Boolean, cancelled: () -> Boolean = { false }) {
+    fun xlsx(data: ExportData, out: OutputStream, header: Boolean, cancelled: () -> Boolean = { false }, progress: (Int) -> Unit = {}): Int {
         val maxRows = 1_048_576 - if (header) 1 else 0
-        require(data.rows.size <= maxRows) { t("export.xlsx.tooMany", data.rows.size) }
+        require(data.hasTail || data.rows.size <= maxRows) { t("export.xlsx.tooMany", data.rows.size) }
+        var count = 0
         val scales = data.columns.filter { it.fixedScale && it.scale > 0 }.map { it.scale }.distinct().sorted()
         // стили: 0 обычный, 1 заголовок, 2 дата и время, 3 дата, 4 время, затем числа с масштабом (индекс cellXfs = 2 + номер формата)
         fun styleOf(c: GridColumn, v: Any?): Int = when (v) {
@@ -255,8 +309,10 @@ object GridExport {
                     data.columns.forEachIndexed { i, c -> w.write("<c r=\"${letters(i)}$rowNo\" t=\"inlineStr\" s=\"1\"><is><t>${xml(c.label)}</t></is></c>") }
                     w.write("</row>")
                 }
-                data.rows.forEachIndexed { r, row ->
-                    check(cancelled, r)
+                data.sequence().forEachIndexed { r, row ->
+                    check(cancelled, r, progress)
+                    require(r < maxRows) { t("export.xlsx.tooMany", r + 1) }
+                    count = r + 1
                     rowNo++
                     w.write("<row r=\"$rowNo\">")
                     data.columns.forEachIndexed { i, c ->
@@ -286,5 +342,6 @@ object GridExport {
                 w.write("</worksheet>")
             }
         }
+        return count
     }
 }

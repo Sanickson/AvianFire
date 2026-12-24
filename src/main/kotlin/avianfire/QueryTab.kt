@@ -249,28 +249,31 @@ class QueryTab(
 
     // ---------- история запросов базы ----------
 
-    override fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String) {
-        if (SettingsStore.current.sqlHistorySize <= 0) return
-        SqlHistory.add(SqlHistory.key(entryRef), SqlHistoryEntry(time, ms, result, sql, detail))
-        pushHistoryRow(0, time, ms, result, sql, detail)
+    override val historyShowsResult: Boolean get() = false
+
+    override fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String, failed: Boolean, event: Boolean) {
+        // коммит и откат вкладки в историю не пишутся: она нужна, чтобы быстро найти сам запрос
+        if (event || SettingsStore.current.sqlHistorySize <= 0) return
+        // запрос можно искать по дню: время хранится с датой
+        val stamp = java.time.LocalDate.now().toString() + " " + time
+        SqlHistory.add(SqlHistory.key(entryRef), SqlHistoryEntry(stamp, ms, result, sql, detail))
+        pushHistoryRow(0, stamp, ms, result, sql, detail)
         trimHistory()
-        historyTable.setRowSelectionInterval(0, 0)
+        selectHistoryRow(0)
     }
 
     private fun trimHistory() {
         val keep = SettingsStore.current.sqlHistorySize
         while (historySql.size > keep) {
-            historySql.removeAt(historySql.size - 1)
-            historyDetails.removeAt(historyDetails.size - 1)
-            historyModel.removeRow(historyModel.rowCount - 1)
+            removeHistoryRow(historySql.size - 1)
         }
-        fitHistoryColumns()
+        refreshHistory()
     }
 
     /** Подгружает сохранённую историю базы при открытии вкладки (новые сверху). */
     private fun loadHistory() {
-        SqlHistory.list(SqlHistory.key(entryRef)).forEach { pushHistoryRow(historySql.size, it.time, it.ms, it.result, it.sql, it.detail) }
-        if (historySql.isNotEmpty()) trimHistory()
+        SqlHistory.list(SqlHistory.key(entryRef)).filterNot { it.sql == "COMMIT" || it.sql == "ROLLBACK" }.forEach { pushHistoryRow(historySql.size, it.time, it.ms, it.result, it.sql, it.detail) }
+        if (historySql.isNotEmpty()) trimHistory() else refreshHistory()
     }
 
     // ---------- выполнение с замером ----------
@@ -442,6 +445,41 @@ class QueryTab(
         }
     }
 
+    /**
+     * Остаток запроса для выгрузки «до конца»: строки читаются из открытого курсора по ходу записи, в таблицу не добавляются. Пока идёт
+     * запись, вкладка занята (другой запуск невозможен); по окончании курсор закрывается, дальше дочитать нельзя.
+     */
+    private fun openTail(): RowTail? {
+        val cur = cursor ?: return null
+        if (running) return null
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val buffer = java.util.ArrayDeque<Array<Any?>>()
+        var exhausted = false
+        setRunning(true)
+        currentStmt = cur.statement
+        return RowTail(
+            read = {
+                if (buffer.isEmpty() && !exhausted && !stop.get()) {
+                    val batch = ArrayList<Array<Any?>>()
+                    val end = try { cur.read(FETCH_BATCH, Int.MAX_VALUE, batch) } catch (e: Exception) { if (stop.get()) ReadEnd.STOPPED else throw e }
+                    buffer.addAll(batch)
+                    if (end == ReadEnd.MEMORY) throw IllegalStateException(t("export.memory"))
+                    if (end != ReadEnd.MORE && end != ReadEnd.LIMIT) exhausted = true
+                }
+                buffer.pollFirst()
+            },
+            cancelRead = { stop.set(true); runCatching { cur.statement.cancel() } },
+            finishRead = {
+                currentStmt = null
+                resultEnd = ReadEnd.STOPPED
+                dataGrid.setInfo(rowsText(dataGrid.model.rowCount, ReadEnd.STOPPED))
+                dataGrid.partial = true
+                setRunning(false)
+                closeCursor()
+            },
+        )
+    }
+
     /** Остановка идущего дочитывания (кнопка «Остановить чтение», пока строки читаются). */
     @Volatile private var fetchStop: java.util.concurrent.atomic.AtomicBoolean? = null
 
@@ -559,6 +597,8 @@ class QueryTab(
             lazyButton.toolTipText = lazyTip()
             SettingsStore.rememberCloseCleanTransaction(closeClean)
         }
+        // выгрузка «до конца»: остаток запроса читается из курсора прямо во время записи
+        dataGrid.remaining = RemainingRows(available = { cursor != null && !running }, open = { openTail() })
         dataGrid.addLeading(moreButton); dataGrid.addLeading(allButton); dataGrid.addLeading(stopFetchButton)
         listOf<javax.swing.JComponent>(perfPages.graphPanel, perfPages.detailsPanel, planPanel).forEach { TabGap.mark(it) }
         addTextTab()

@@ -24,11 +24,11 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTabbedPane
 import javax.swing.JTable
+import java.sql.Types
 import javax.swing.JTextArea
 import javax.swing.JToolBar
 import javax.swing.SwingUtilities
 import javax.swing.SwingWorker
-import javax.swing.table.DefaultTableModel
 import javax.swing.text.BadLocationException
 
 
@@ -62,6 +62,9 @@ private val isqlCommand = Regex(
 private val readOnlyStart = Regex("^(select|with)\\b")
 private val errorPosition = Regex("line (\\d+), column (\\d+)")
 private val clock = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+/** Подсказки по `EXECUTE BLOCK` под курсором (переменные, локальные подпрограммы) разбирают весь текст; в тексте длиннее они не работают. */
+private const val BLOCK_PARSE_LIMIT = 5_000_000
 
 private fun stripped(sql: String) = sql.replaceFirst(leadingNoise, "").lowercase()
 
@@ -109,6 +112,7 @@ abstract class SqlTab(
     internal fun blockDeclaration(name: String): Int? {
         val text = editor.text
         val caret = editor.caretPosition
+        if (text.length > BLOCK_PARSE_LIMIT) return declarationOffset(text, name)
         val st = ScriptParser.parse(text).firstOrNull { caret >= it.offset && caret <= it.offset + it.text.length } ?: return declarationOffset(text, name)
         // тело блока разобрано по тексту без `\r`: смещение пересчитывается обратно
         fun toEditor(pos: Int): Int {
@@ -123,6 +127,8 @@ abstract class SqlTab(
 
     internal fun blockScope(): Triple<avianfire.debug.BlockDef, LocalScopes.Scope, Int>? {
         val text = editor.text
+        // разбор всего текста ради блока под курсором: на скрипте в сотни мегабайт это секунды в потоке интерфейса при каждой правке
+        if (text.length > BLOCK_PARSE_LIMIT) return null
         val caret = editor.caretPosition
         val st = ScriptParser.parse(text).firstOrNull { caret >= it.offset && caret <= it.offset + it.text.length } ?: return null
         val def = try { avianfire.debug.ExecuteBlockParser.parse(st.text) } catch (_: Exception) { null } ?: return null
@@ -143,10 +149,23 @@ abstract class SqlTab(
     /** Ошибка записи правок результата: панель под таблицей результата. */
     internal val resultErrors = ErrorPanel(objectsProvider, openObject, openAt = openObjectAt)
     private val resultPanel = dataGrid.apply { exportName = "result"; openScript = this@SqlTab.openScript }
-    internal val historyModel = object : DefaultTableModel(arrayOf<Any>(t("sql.col.time"), t("sql.col.ms"), t("sql.col.result"), t("sql.col.sql")), 0) {
-        override fun isCellEditable(row: Int, column: Int) = false
-    }
-    internal val historyTable = ZebraTable(historyModel).apply { autoResizeMode = JTable.AUTO_RESIZE_LAST_COLUMN }
+    /** Таблица записей истории (редактор запросов) или хода выполнения (редактор скриптов): тот же [DataGrid], что и у результата. */
+    internal val historyGrid = DataGrid().apply { exportName = "history" }
+    internal val historyTable: ZebraTable get() = historyGrid.table
+    internal val historyModel: GridModel get() = historyGrid.model
+
+    /** Строки таблицы записей: время, мс, результат, запрос в одну строку; в том же порядке, что [historySql] и [historyDetails]. */
+    private val historyRows = ArrayList<Array<Any?>>()
+    /** В таблице есть столбец «Результат» (ход выполнения скрипта); у истории запросов его нет: она нужна, чтобы найти сам запрос. */
+    internal open val historyShowsResult: Boolean get() = true
+
+    private fun historyColumns() = listOfNotNull(
+        GridColumn(t(if (historyShowsResult) "sql.col.time" else "sql.col.datetime"), Types.VARCHAR, 0, false, "VARCHAR"),
+        GridColumn(t("sql.col.ms"), Types.BIGINT, 0, false, "BIGINT"),
+        if (historyShowsResult) GridColumn(t("sql.col.result"), Types.VARCHAR, 0, false, "VARCHAR") else null,
+        GridColumn(t("sql.col.sql"), Types.VARCHAR, 0, false, "VARCHAR"),
+    )
+
     internal val historySql = ArrayList<String>()
 
     /** Полный текст каждой записи истории (текст ошибки целиком или результат), в том же порядке, что строки таблицы. */
@@ -230,7 +249,7 @@ abstract class SqlTab(
 
     /** История: таблица запросов и под ней подробности выбранной записи (ошибка целиком или результат, запрос). */
     internal val historyDetail = ObjectTextArea(objectsProvider, openObject, openObjectAt)
-    internal val historyPage = javax.swing.JSplitPane(javax.swing.JSplitPane.VERTICAL_SPLIT, JScrollPane(historyTable), JScrollPane(historyDetail)).apply {
+    internal val historyPage = javax.swing.JSplitPane(javax.swing.JSplitPane.VERTICAL_SPLIT, historyGrid, JScrollPane(historyDetail)).apply {
         resizeWeight = 0.65
     }
 
@@ -266,7 +285,8 @@ abstract class SqlTab(
     internal abstract fun statementsToRun(selected: String?): List<SqlStatement>?
 
     /** Запись о выполненном операторе: в историю базы (запросы) или в ход выполнения (скрипты). */
-    internal abstract fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String)
+    /** [failed]: оператор закончился ошибкой; [event]: не оператор скрипта, а событие (коммит, откат). */
+    internal abstract fun addHistory(time: String, ms: Long, result: String, sql: String, detail: String, failed: Boolean = false, event: Boolean = false)
 
     /** Двойной щелчок и пункт меню в таблице записей вставляют запрос в текст (у хода выполнения скрипта нет: скрипт и так в тексте). */
     internal open val historyInsertable: Boolean get() = false
@@ -317,7 +337,6 @@ abstract class SqlTab(
     internal open fun resultShown(r: QueryResult) {}
     internal open fun noResult(step: Ok) {}
     internal open fun showAnalysis(step: Ok) {}
-    internal open fun stepDone(stmt: SqlStatement) {}
     internal open fun statementFailed(stmt: SqlStatement) {}
     internal open fun ddlFlushed() {}
     internal open fun afterFinish() {}
@@ -378,21 +397,13 @@ abstract class SqlTab(
             override fun mouseClicked(e: MouseEvent) {
                 // в ходе выполнения скрипта запись не вставляется обратно в текст: он и так в файле
                 if (e.clickCount != 2 || !historyInsertable) return
-                val row = historyTable.rowAtPoint(e.point)
-                if (row >= 0) {
-                    if (historySql[row].isNotBlank()) {
-                        editor.replaceSelection(historySql[row])
-                        pages.selectedIndex = TAB_TEXT
-                    }
-                }
+                val row = historyTable.rowAtPoint(e.point).takeIf { it >= 0 }?.let { historyGrid.dataRowAt(it) } ?: return
+                insertHistorySql(row)
             }
         })
-        historyTable.menu = { row ->
-            listOfNotNull(
-                if (row >= 0 && historyInsertable) Ui.item(t("history.insert")) { editor.replaceSelection(historySql[historyTable.convertRowIndexToModel(row)]); pages.selectedIndex = TAB_TEXT } else null,
-                if (row >= 0) Ui.item(t("history.copySql")) { Ui.copyToClipboard(historySql[historyTable.convertRowIndexToModel(row)]) } else null,
-            )
-        }
+        refreshHistory()
+        // в ячейке запрос в одну строку, а копируется целиком, с переносами строк
+        historyGrid.copyText = { row, column -> if (column == historyColumns().size - 1) historySql.getOrNull(row) else null }
         editor.document.addDocumentListener(object : javax.swing.event.DocumentListener {
             private fun changed() { if (file != null && !loadingFile) fileDirty = true }
             override fun insertUpdate(e: javax.swing.event.DocumentEvent) = changed()
@@ -668,7 +679,7 @@ abstract class SqlTab(
         val statements = if (fromOffset != null) ScriptParser.parse(editor.text).filter { it.offset + it.text.length > fromOffset }
             else statementsToRun(selected) ?: return
         if (statements.isEmpty()) return
-        // продолжение с ошибки: пометки выполненного остаются, снимается только подсветка ошибки
+        // продолжение с ошибки: снимается только подсветка ошибки
         if (fromOffset == null) editor.removeAllLineHighlights() else errorMark?.let { editor.removeLineHighlight(it) }
         errorMark = null
         // продолжение с ошибки это тот же запуск: ход выполнения не очищается
@@ -683,7 +694,7 @@ abstract class SqlTab(
             override fun doInBackground() {
                 val c = ensureConnection(d)
                 for ((n, stmt) in statements.withIndex()) {
-                    if (blocksWhileRunning) SwingUtilities.invokeLater { runOverlay.step(n, stmt.text) }
+                    if (blocksWhileRunning) runOverlay.step(n, stmt.text)
                     val t0 = System.nanoTime()
                     val step = try {
                         Ok(stmt, elapsed(t0), execute(c, stmt.text, if (analyze) d else null, keepOpen = keepsCursor && stmt === statements.last(), fetchAll = fetchAll || readsAll))
@@ -843,13 +854,12 @@ abstract class SqlTab(
                 } ?: noResult(step)
                 showAnalysis(step)
                 trackDdl(step.stmt.text)
-                stepDone(step.stmt)
                 addHistory(time, step.ms, step.outcome.text, step.stmt.text, step.outcome.text)
             }
             is Failed -> {
                 val (text, full) = errorParts(step.error)
                 showError(text, full)
-                addHistory(time, step.ms, t("sql.log.error", text.lineSequence().first()), step.stmt.text, text)
+                addHistory(time, step.ms, t("sql.log.error", text.lineSequence().first()), step.stmt.text, text, failed = true)
                 statementFailed(step.stmt)
                 jumpToError(step.stmt, text)
             }
@@ -875,23 +885,47 @@ abstract class SqlTab(
         ddlFlushed()
     }
 
-    /** Вставляет строку истории в таблицу на позицию [index] (0 это верх). */
+    /** Вставляет запись истории в список на позицию [index] (0 это верх); таблица обновляется вызовом [refreshHistory]. */
     internal fun pushHistoryRow(index: Int, time: String, ms: Long, result: String, sql: String, detail: String) {
-        historyModel.insertRow(index, arrayOf<Any>(time, ms, result, oneLine(sql)))
+        historyRows.add(index, arrayOf(time, ms, result, oneLine(sql)))
         historySql.add(index, sql)
         historyDetails.add(index, if (sql.isBlank()) detail else detail + "\n\n" + sql.trim())
     }
 
-    internal fun fitHistoryColumns() {
-        historyTable.columnModel.getColumn(0).preferredWidth = 70
-        historyTable.columnModel.getColumn(1).preferredWidth = 50
-        historyTable.columnModel.getColumn(2).preferredWidth = 220
-        historyTable.columnModel.getColumn(3).preferredWidth = 600
+    internal fun removeHistoryRow(index: Int) {
+        historyRows.removeAt(index)
+        historySql.removeAt(index)
+        historyDetails.removeAt(index)
+    }
+
+    internal fun clearHistoryRows() {
+        historyRows.clear()
+        historySql.clear()
+        historyDetails.clear()
+    }
+
+    /** Переносит список записей в таблицу (фильтр, поиск и группировка остаются); выбор снимается. */
+    internal fun refreshHistory() {
+        historyGrid.setModel(GridModel(historyColumns(), ArrayList(if (historyShowsResult) historyRows else historyRows.map { arrayOf(it[0], it[1], it[3]) })), keepView = true)
+        showHistoryDetail()
+    }
+
+    /** Выбирает запись [index] (номер в списке) и показывает её, если она видна при текущем фильтре. */
+    internal fun selectHistoryRow(index: Int) = historyGrid.revealRow(index)
+
+    /** Двойной щелчок по записи: запрос встаёт в начало текста, от прежнего текста его отделяет пустая строка; вставленное выделено, чтобы сразу запустить. */
+    internal fun insertHistorySql(row: Int) {
+        val sql = historySql.getOrNull(row)?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val old = editor.text
+        editor.insert(if (old.isBlank()) sql else sql + "\n\n", 0)
+        editor.select(0, sql.length)
+        pages.selectedIndex = TAB_TEXT
+        editor.requestFocusInWindow()
     }
 
     /** Подробности выбранной записи истории под таблицей. */
     internal fun showHistoryDetail() {
-        val row = historyTable.selectedRow.takeIf { it >= 0 }?.let { historyTable.convertRowIndexToModel(it) }
+        val row = historyGrid.selectedModelRow()
         historyDetail.setContent(row?.let { historyDetails.getOrNull(it) }.orEmpty())
     }
 
@@ -1031,7 +1065,11 @@ abstract class SqlTab(
         }
         running = value
         updateControls()
+        runningChanged(value)
     }
+
+    /** Запуск начался или закончился (накладка с ходом показана или убрана). */
+    internal open fun runningChanged(running: Boolean) {}
 
     internal fun updateControls() {
         runButton.isEnabled = !running
@@ -1078,5 +1116,5 @@ abstract class SqlTab(
     }
 
     /** Событие без запроса пользователя (коммит, откат) для истории. */
-    internal fun addEvent(result: String, sql: String) = addHistory(LocalTime.now().format(clock), 0, result, sql, result)
+    internal fun addEvent(result: String, sql: String) = addHistory(LocalTime.now().format(clock), 0, result, sql, result, event = true)
 }

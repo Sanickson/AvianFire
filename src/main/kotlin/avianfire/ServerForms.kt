@@ -84,7 +84,7 @@ class FormGrid {
 
 /**
  * Модальное окно с формой: «Отмена» и «OK» справа, слева необязательная кнопка проверки; [status] стоит над строкой кнопок
- * (результат проверки или ошибка заполнения). Вложенные окна принадлежат родителю-диалогу (см. CLAUDE.md: мигание окон на macOS).
+ * (результат проверки или ошибка заполнения). Вложенные окна принадлежат родителю-диалогу (см. docs/NUANCES.md: мигание окон на macOS).
  */
 class ServerFormDialog(private val parent: Window?, title: String, private val content: JComponent, private val left: JComponent? = null) {
     val status = JLabel(" ")

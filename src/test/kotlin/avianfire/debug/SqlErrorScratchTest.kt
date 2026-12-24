@@ -36,17 +36,16 @@ class SqlErrorScratchTest {
             val t = tab!!
             val panel = field(t, "errorPanel") as ErrorPanel
             val pages = field(t, "pages") as JTabbedPane
-            val history = field(t, "historyModel") as TableModel
-            SwingUtilities.invokeAndWait { pages.selectedIndex = 1; t.editor.text = "select * from NO_SUCH_TABLE_X"; t.run() }
+                        SwingUtilities.invokeAndWait { pages.selectedIndex = 1; t.editor.text = "select * from NO_SUCH_TABLE_X"; t.run() }
             waitFor("error panel") { panel.shown.contains("NO_SUCH_TABLE_X") }
             assertEquals(0, pages.selectedIndex) // вернулись на «Текст», где панель ошибки
-            waitFor("history record") { history.rowCount == 1 }
+            waitFor("history record") { t.historyModel.rowCount == 1 }
             val details = field(t, "historyDetails") as List<*>
             assertTrue((details[0] as String).contains("NO_SUCH_TABLE_X") && (details[0] as String).contains("select * from NO_SUCH_TABLE_X"))
             // успешный запрос убирает панель
             SwingUtilities.invokeAndWait { t.editor.text = "select 1 from rdb\$database"; t.run() }
             waitFor("panel hidden") { panel.shown.isEmpty() }
-            waitFor("second history record") { history.rowCount == 2 }
+            waitFor("second history record") { t.historyModel.rowCount == 2 }
             SwingUtilities.invokeAndWait { t.dispose() }
         } finally {
             db.close()

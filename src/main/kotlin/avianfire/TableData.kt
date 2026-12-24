@@ -116,6 +116,8 @@ class DataSection(private val ctx: TableContext) : Section(t("table.tab.data"), 
 
     init {
         add(Ui.buttons(Ui.iconButton("refresh", t("action.refresh"), HotkeyAction.REFRESH) { load() }, filter), BorderLayout.NORTH)
+        // выгрузка «до конца»: остаток читается из курсора прямо во время записи
+        grid.remaining = RemainingRows(available = { cursor != null && fetchStop == null }, open = { openTail() })
         grid.addLeading(moreButton)
         grid.addLeading(allButton)
         grid.addLeading(stopButton)
@@ -273,6 +275,34 @@ class DataSection(private val ctx: TableContext) : Section(t("table.tab.data"), 
                 finishFetch(cur, gridModel, end)
             }
         }.execute()
+    }
+
+    /** Остаток для выгрузки «до конца»: строки читаются из курсора по ходу записи, в таблицу не добавляются; по окончании курсор закрывается. */
+    private fun openTail(): RowTail? {
+        val cur = cursor ?: return null
+        if (fetchStop != null) return null
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        fetchStop = stop
+        syncButtons(ReadEnd.MORE)
+        val buffer = java.util.ArrayDeque<Array<Any?>>()
+        var exhausted = false
+        return RowTail(
+            read = {
+                if (buffer.isEmpty() && !exhausted && !stop.get()) {
+                    val batch = ArrayList<Array<Any?>>()
+                    val end = try { cur.read(FETCH_BATCH, Int.MAX_VALUE, batch) } catch (e: Exception) { if (stop.get()) ReadEnd.STOPPED else throw e }
+                    buffer.addAll(batch)
+                    if (end == ReadEnd.MEMORY) throw IllegalStateException(t("export.memory"))
+                    if (end != ReadEnd.MORE && end != ReadEnd.LIMIT) exhausted = true
+                }
+                buffer.pollFirst()
+            },
+            cancelRead = { stop.set(true); runCatching { cur.statement.cancel() } },
+            finishRead = {
+                fetchStop = null
+                finishFetch(cur, grid.model, ReadEnd.STOPPED)
+            },
+        )
     }
 
     /** Итог дочитывания: подпись, кнопки; курсор закрывается, если читать больше нечего или чтение остановлено. */

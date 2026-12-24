@@ -14,8 +14,8 @@ group = "avianfire"
 // на самом теге 1.1, дальше 1.1.1, 1.1.2 и так далее; без git или без тега просто 1.1.
 // В публичном репозитории истории нет, поэтому tools/publish.sh подставляет сюда готовое значение (fixedVersion).
 // Попадает в version.properties (AppVersion.kt), имя jar и пакеты jpackage.
-val baseVersion = "1.2"
-val fixedVersion: String? = "1.2"
+val baseVersion = "1.3"
+val fixedVersion: String? = "1.3"
 fun commitsSinceBaseTag(): Int? = try {
     val p = ProcessBuilder("git", "rev-list", "--count", "v$baseVersion..HEAD").directory(rootDir).redirectErrorStream(true).start()
     val text = p.inputStream.bufferedReader().readText().trim()
@@ -76,6 +76,11 @@ tasks.test {
     // Тесты не должны читать и менять настоящие настройки, реестр баз и историю в папке настроек приложения
     systemProperty("user.home", layout.buildDirectory.dir("test-home").get().asFile.absolutePath)
     systemProperty("avianfire.dir", layout.buildDirectory.dir("test-home/avianfire").get().asFile.absolutePath)
+    // Тестовая JVM со Swing на macOS иначе регистрируется приложением (значок «java» в Dock, путь на bin/java): клик по нему открывает окно
+    // Terminal с `java ; exit;`, а завершение записи снимает всю группу процессов (PyCharm, терминал, Claude Code). С этим свойством значка нет
+    systemProperty("apple.awt.UIElement", "true")
+    // без этого `apple.awt.UIElement` переводит JVM в безоконный режим и тесты с компонентами Swing падают с HeadlessException
+    systemProperty("java.awt.headless", "false")
     // Переменные окружения тестов раньше назывались FBX_* (прежнее имя проекта), теперь AVF_*: старые пока подхватываются
     System.getenv().filter { it.key.startsWith("FBX_") }.forEach { (k, v) ->
         val renamed = "AVF_" + k.removePrefix("FBX_")

@@ -126,11 +126,13 @@ object GridScript {
      * Пишет весь скрипт: `SET NAMES`, операторы (по одному или блоками `EXECUTE BLOCK`) и `COMMIT`.
      * Без блоков `COMMIT` идёт после каждых `commitEvery` записей, с блоками: после каждых `commitEvery` блоков (1: после каждого блока); в конце всегда, если не 0.
      */
-    fun write(o: ScriptOptions, fields: List<ScriptField>, rows: List<Array<Any?>>, out: Appendable, cancelled: () -> Boolean = { false }) {
+    fun write(o: ScriptOptions, fields: List<ScriptField>, rows: Iterable<Array<Any?>>, out: Appendable, cancelled: () -> Boolean = { false }, progress: (Int) -> Unit = {}): Int {
         val lit = Literals(o)
         if (o.setNames.isNotBlank()) out.append("SET NAMES ").append(o.setNames.trim()).append(";\n")
         val blocks = o.executeBlock
-        if (blocks && rows.isNotEmpty()) out.append("SET TERM ^ ;\n")
+        val iter = rows.iterator()
+        val any = iter.hasNext()
+        if (blocks && any) out.append("SET TERM ^ ;\n")
         var inBlock = 0
         var sinceCommit = 0
         val commit = if (blocks) "COMMIT^\n" else "COMMIT;\n"
@@ -139,8 +141,13 @@ object GridScript {
             out.append("END^\n"); inBlock = 0
             if (o.commitEvery > 0 && ++sinceCommit >= o.commitEvery) { out.append(commit); sinceCommit = 0 }
         }
-        rows.forEachIndexed { i, row ->
-            if (i % 1000 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
+        var i = 0
+        while (iter.hasNext()) {
+            val row = iter.next()
+            if (i % 1000 == 0) {
+                progress(i)
+                if (cancelled()) throw java.util.concurrent.CancellationException()
+            }
             val st = statement(o, fields, row, lit)
             if (blocks) {
                 if (inBlock == 0) out.append("EXECUTE BLOCK AS\nBEGIN\n")
@@ -151,9 +158,11 @@ object GridScript {
                 out.append(st).append('\n')
                 if (o.commitEvery > 0 && ++sinceCommit >= o.commitEvery) { out.append(commit); sinceCommit = 0 }
             }
+            i++
         }
         closeBlock()
         if (o.commitEvery > 0 && sinceCommit > 0) out.append(commit)
-        if (blocks && rows.isNotEmpty()) out.append("SET TERM ; ^\n")
+        if (blocks && any) out.append("SET TERM ; ^\n")
+        return i
     }
 }

@@ -30,6 +30,9 @@ private const val CHECK_WIDTH = 52
 /** Чем строки находятся при правке; [NONE]: ключ не получен, правка недоступна. */
 internal enum class RowKeyMode { PK, DBKEY, NONE }
 
+/** Непрочитанный остаток запроса для выгрузки «до конца»: [available] есть ли он (курсор открыт и свободен), [open] берёт курсор на время записи. */
+class RemainingRows(val available: () -> Boolean, val open: () -> RowTail?)
+
 class DataGrid : JPanel(BorderLayout()) {
     val table: ZebraTable = object : ZebraTable(GridModel(emptyList())) {
         override fun paintComponent(g: Graphics) {
@@ -336,7 +339,7 @@ class DataGrid : JPanel(BorderLayout()) {
             HotkeyAction.SET_NULL to { currentCell()?.let { (r, c) -> editor?.takeIf { e -> e.ready }?.setNull(r, c) } },
             HotkeyAction.FIT_COLUMNS to { fitAllColumns() },
         )
-        table.copyMenu = { row, column -> listOf(copySubmenu(row, column), null) + exportItems() }
+        table.copyMenu = { row, column -> listOf(copySubmenu(row, column), exportSubmenu()) }
         // Cmd+C копирует текущую ячейку, а не всю строку
         table.actionMap.put("copy", object : javax.swing.AbstractAction() {
             override fun actionPerformed(e: java.awt.event.ActionEvent) {
@@ -733,9 +736,12 @@ class DataGrid : JPanel(BorderLayout()) {
         val modelRows: List<Int> = when (scope) {
             ExportScope.CURRENT -> listOfNotNull(table.selectionModel.leadSelectionIndex.takeIf { it in 0 until table.rowCount }?.let { dataRowAt(it) })
             ExportScope.SELECTED -> table.selectedRows.toList().sorted().mapNotNull { dataRowAt(it) }
+            // «до конца»: все загруженные строки в порядке запроса (без фильтра и сортировки таблицы), потом остаток из курсора
+            ExportScope.FULL -> base.rows.indices.toList()
             ExportScope.ALL -> grouped?.visibleRows?.toList() ?: (0 until table.rowCount).map { table.convertRowIndexToModel(it) }
         }
-        return ExportData(viewColumns.map { base.columns[it] }, modelRows.map { r -> Array(viewColumns.size) { base.rows[r][viewColumns[it]] } })
+        val opener = if (scope == ExportScope.FULL) remaining?.let { r -> { r.open()?.mapped(viewColumns) } } else null
+        return ExportData(viewColumns.map { base.columns[it] }, modelRows.map { r -> Array(viewColumns.size) { base.rows[r][viewColumns[it]] } }, opener)
     }
 
     private var infoRestore: javax.swing.Timer? = null
@@ -749,10 +755,17 @@ class DataGrid : JPanel(BorderLayout()) {
 
     private var savedInfo = " "
 
-    private fun exportItems(): List<javax.swing.JMenuItem> = listOf(
-        Ui.item(t("export.menu")) { ExportDialog(this, this, exportName).isVisible = true },
-        Ui.item(t("script.menu")) { ScriptExportDialog(this, this).isVisible = true },
-    )
+    /** Остаток запроса для выгрузки «до конца»; null: таблица не от запроса или читать нечего. */
+    var remaining: RemainingRows? = null
+
+    /** Включены условия фильтра, поиск или группировка: выгрузка «до конца» к непрочитанным строкам их применить не может. */
+    val viewRestricted: Boolean get() = conditions.isNotEmpty() || quick.text.isNotBlank() || grouped != null
+
+    private fun exportSubmenu(): javax.swing.JMenu = javax.swing.JMenu(t("export.sub")).apply {
+        icon = Icons.action("export")
+        add(Ui.item(t("export.file")) { ExportDialog(this@DataGrid, this@DataGrid, exportName).isVisible = true })
+        add(Ui.item(t("script.menu")) { ScriptExportDialog(this@DataGrid, this@DataGrid).isVisible = true })
+    }
 
     // ---------- копирование ----------
 
@@ -797,8 +810,12 @@ class DataGrid : JPanel(BorderLayout()) {
 
     private fun plain(v: Any?) = v?.toString().orEmpty().replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
+    /** Свой текст для копирования ячейки (номер строки в [GridModel.rows], столбец модели): например, запрос с переносами строк при одной строке в ячейке; null: копируется значение. */
+    var copyText: ((row: Int, column: Int) -> String?)? = null
+
     internal fun cellCopyText(viewRow: Int, viewColumn: Int): String? {
         val row = dataRowAt(viewRow) ?: return null
+        copyText?.invoke(row, table.convertColumnIndexToModel(viewColumn))?.let { return it }
         return base.getValueAt(row, table.convertColumnIndexToModel(viewColumn))?.toString().orEmpty()
     }
 

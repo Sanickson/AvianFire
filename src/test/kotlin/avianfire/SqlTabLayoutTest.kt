@@ -1,6 +1,7 @@
 package avianfire
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SqlTabLayoutTest {
@@ -23,14 +24,32 @@ class SqlTabLayoutTest {
         try {
             SettingsStore.current.sqlHistorySize = 3
             val tab = QueryTab(DbEntry("x"), { null }, { null }, { _, _ -> }, { })
-            val add = SqlTab::class.java.declaredMethods.first { it.name == "addHistory" || it.name.startsWith("addHistory$") }.apply { isAccessible = true }
-            for (i in 1..5) add.invoke(tab, "12:00:0$i", i.toLong(), "result $i", "select $i from t", "full text $i")
-            val model = SqlTab::class.java.getDeclaredField("historyModel").apply { isAccessible = true }.get(tab) as javax.swing.table.TableModel
+            for (i in 1..5) tab.addHistory("12:00:0$i", i.toLong(), "result $i", "select $i from t", "full text $i")
+            val model = tab.historyModel
             assertTrue(model.rowCount == 3)
-            assertTrue(model.getValueAt(0, 2) == "result 5" && model.getValueAt(2, 2) == "result 3") // новые сверху, старые вытеснены
+            assertTrue(model.getValueAt(0, 2) == "select 5 from t" && model.getValueAt(2, 2) == "select 3 from t") // новые сверху, старые вытеснены
             SettingsStore.current.sqlHistorySize = 0
-            add.invoke(tab, "12:00:09", 9L, "result 9", "select 9", "full 9")
-            assertTrue(model.rowCount == 3) // при нуле новые записи не хранятся
+            tab.addHistory("12:00:09", 9L, "result 9", "select 9", "full 9")
+            assertTrue(tab.historyModel.rowCount == 3) // при нуле новые записи не хранятся
+        } finally {
+            SettingsStore.current.sqlHistorySize = old
+        }
+    }
+
+    /** Запись истории в ячейке одной строкой, копируется с переносами; двойной щелчок ставит запрос в начало текста, отделяет пустой строкой и выделяет. */
+    @Test fun historyCopiesFullSqlAndInsertsItAtTheTopSelected() {
+        I18n.init("ru")
+        val old = SettingsStore.current.sqlHistorySize
+        try {
+            SettingsStore.current.sqlHistorySize = 5
+            val tab = QueryTab(DbEntry("x"), { null }, { null }, { _, _ -> }, { })
+            tab.addHistory("12:00:01", 1L, "r", "select a\nfrom t", "d")
+            assertEquals("select a from t", tab.historyModel.getValueAt(0, 2))
+            assertEquals("select a\nfrom t", tab.historyGrid.cellCopyText(0, 2))
+            tab.editor.text = "old text"
+            tab.insertHistorySql(0)
+            assertEquals("select a\nfrom t\n\nold text", tab.editor.text)
+            assertEquals("select a\nfrom t", tab.editor.selectedText)
         } finally {
             SettingsStore.current.sqlHistorySize = old
         }
