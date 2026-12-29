@@ -16,12 +16,13 @@ import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JRadioButton
 import javax.swing.JPasswordField
 import javax.swing.JTextField
 import javax.swing.SwingWorker
 
 /*
- * Общие части форм серверов, серверов БД, связки ключей и свойств базы (docs/SERVERS.md): вход, прокси, окно с кнопками.
+ * Общие части форм серверов, серверов БД, связки ключей и свойств базы (docs/ssh/servers-tunnels.md): вход, прокси, окно с кнопками.
  */
 
 /** Сетка «подпись: поле» для форм (как в свойствах базы: узкий столбец подписей, поля тянутся). */
@@ -339,27 +340,66 @@ class ProxyPanel(form: FormGrid, owner: () -> Component?) {
 }
 
 /**
- * Выбор прокси из списка (раздел «Прокси»): название выбранного или «Без прокси», кнопка «Выбрать…» и «Без прокси»; записи правятся в своём разделе.
- * [block] отключает выбор с пояснением (прокси там не поддерживается). Строки добавляются в [grid] окна.
+ * Как подключаться: напрямую, через прокси (раздел «Прокси») или через VPN (раздел «VPN»). Первая строка это заголовок «Маршрут» с переключателем справа, вторая
+ * выбранный вид и поле выбора записи; напрямую поле пустое и неактивно. [block] отключает весь выбор с пояснением. Строки добавляются в [grid] окна.
  */
-class ProxyChoice(selectedId: String, grid: FormGrid, private val owner: () -> Component? = { null }) {
-    private val note = FormGrid.noteLabel("")
-    private val bar = PickField(ServerTiles.proxies, owner = { owner() as? Window }, optional = true, noneText = t("srv.proxy.none"))
+class RouteChoice(proxyId: String, vpnId: String, grid: FormGrid, private val owner: () -> Component? = { null }) {
+    private val direct = JRadioButton(t("srv.route.direct"))
+    private val viaProxy = JRadioButton(t("srv.route.proxy"))
+    private val viaVpn = JRadioButton(t("srv.route.vpn"))
+    private val proxyField = PickField(ServerTiles.proxies, owner = { owner() as? Window }, optional = true, noneText = t("srv.proxy.none"), initial = Servers.proxy(proxyId))
+    private val vpnField = PickField(ServerTiles.vpns, owner = { owner() as? Window }, optional = true, noneText = t("vpn.none"), initial = Servers.vpn(vpnId))
+    // напрямую выбирать нечего: такое же поле с кнопкой, но пустое, без подсказки и неактивное
+    private val emptyField = PickField(ServerTiles.proxies, owner = { null }).apply { setEnabled(false) }
+    private val cards = JPanel(java.awt.CardLayout()).apply {
+        isOpaque = false; add(emptyField.panel, "direct"); add(proxyField.panel, "proxy"); add(vpnField.panel, "vpn")
+    }
+    private val label = JLabel()
+    private var blocked: String? = null
 
     init {
-        Servers.proxy(selectedId)?.let { bar.set(it) }
-        grid.row(t("srv.proxy.fromList"), bar.panel, 4)
-        grid.alone(note, 2)
-        note.text = "<html><body style='width:330px'>${t("srv.proxy.choice.note")}</body></html>"
+        javax.swing.ButtonGroup().apply { add(direct); add(viaProxy); add(viaVpn) }
+        (if (vpnField.value != null) viaVpn else if (proxyField.value != null) viaProxy else direct).isSelected = true
+        val switch = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply {
+            isOpaque = false
+            add(direct); add(javax.swing.Box.createHorizontalStrut(10)); add(viaProxy); add(javax.swing.Box.createHorizontalStrut(10)); add(viaVpn)
+        }
+        grid.full(JPanel(BorderLayout(12, 0)).apply {
+            isOpaque = false
+            add(FormGrid().also { it.heading(t("srv.route.heading"), 0) }.panel, BorderLayout.WEST)
+            add(switch, BorderLayout.EAST)
+        }, 14)
+        grid.addRow(label, cards, 4)
+        listOf(direct, viaProxy, viaVpn).forEach { b -> b.addActionListener { update() } }
+        update()
     }
 
-    val selected: ProxyEntry? get() = bar.value
-    val selectedId: String get() = selected?.id.orEmpty()
-
-    fun block(reason: String?) {
-        bar.setEnabled(reason == null)
-        note.text = "<html><body style='width:330px'>${reason ?: t("srv.proxy.choice.note")}</body></html>"
+    private fun update() {
+        val vpn = viaVpn.isSelected
+        // заблокированный выбор показывается пустым полем с причиной вместо записи: высота формы не меняется
+        val card = if (blocked != null) "direct" else if (vpn) "vpn" else if (viaProxy.isSelected) "proxy" else "direct"
+        label.text = t(when (card) { "vpn" -> "srv.route.vpn"; "proxy" -> "srv.route.proxy"; else -> "srv.route.direct" })
+        (cards.layout as java.awt.CardLayout).show(cards, card)
+        val on = blocked == null
+        listOf(direct, viaProxy, viaVpn).forEach { it.isEnabled = on }
+        proxyField.setEnabled(on && viaProxy.isSelected)
+        vpnField.setEnabled(on && vpn)
+        emptyField.hint(blocked.orEmpty())
+        if (!on) label.text = t("srv.route.blocked")
     }
+
+    val proxyId: String get() = if (blocked == null && viaProxy.isSelected) proxyField.value?.id.orEmpty() else ""
+    val vpnId: String get() = if (blocked == null && viaVpn.isSelected) vpnField.value?.id.orEmpty() else ""
+
+    /** Выбран прокси или VPN, а сама запись не выбрана. */
+    fun problem(): String? = when {
+        blocked != null -> null
+        viaProxy.isSelected && proxyField.value == null -> t("srv.route.err.proxy")
+        viaVpn.isSelected && vpnField.value == null -> t("srv.route.err.vpn")
+        else -> null
+    }
+
+    fun block(reason: String?) { blocked = reason; update() }
 }
 
 /**

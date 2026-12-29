@@ -58,4 +58,18 @@ class ConnectGuardTest {
         assertEquals(20, Settings().connectTimeoutSeconds)
         assertEquals(35, Settings().also { it.connectTimeoutSeconds = 35 }.copy().connectTimeoutSeconds)
     }
+
+    @Test fun preparingIsShownAndNotCounted() {
+        val progress = ConnectGuard.Progress()
+        var seen: String? = null
+        // подготовка дольше предела: попытка всё равно укладывается, а окно видит, что поднимается
+        val result = ConnectGuard.run(1, progress) {
+            ConnectGuard.preparing("склад") { seen = progress.preparing?.what; Thread.sleep(1500) }
+            AutoCloseable { }
+        }
+        result.close()
+        kotlin.test.assertEquals("склад", seen)
+        kotlin.test.assertNull(progress.preparing)
+        kotlin.test.assertEquals(0, progress.watch.seconds())
+    }
 }

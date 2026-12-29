@@ -216,7 +216,7 @@ class DbExplorer(
 
     private val connections = IdentityHashMap<DbEntry, Db>()
     /** Идущая попытка подключения: повторный щелчок по базе отменяет её и начинает новую (старая могла зависнуть на недоступном порту). */
-    private class Attempt { val startedAt = System.nanoTime(); @Volatile var cancelled = false; var worker: javax.swing.SwingWorker<*, *>? = null }
+    private class Attempt { val progress = ConnectGuard.Progress(); @Volatile var cancelled = false; var worker: javax.swing.SwingWorker<*, *>? = null }
 
     private val connecting = IdentityHashMap<DbEntry, Attempt>()
     private val sessionPasswords = IdentityHashMap<DbEntry, String>()
@@ -642,27 +642,28 @@ class DbExplorer(
             }
         })
         updateCard()
-        // слева разделы (как у Termius): базы, прокси, серверы, серверы БД, связка ключей, известные хосты (docs/SERVERS.md)
+        // слева разделы (как у Termius): базы, прокси, серверы, серверы БД, связка ключей, известные хосты (docs/ssh/servers-tunnels.md)
         ServerTiles.entries = { allEntries() }; ServerTiles.changed = { save(); updateCard() }
         val serversView = ServersView(windowOf, { allEntries() }, { save(); updateCard() }, { s, kind -> closeRegistry(); onOpenServer(s, kind) })
         val tunnelsPanel = TunnelsPanel(windowOf, { allEntries() }, { save(); updateCard() })
+        val vpnPanel = VpnPanel(windowOf)
         // порядок разделов по зависимостям: прокси, серверы (выбирают прокси), на них туннели (проброс портов), серверы БД выбирают туннель или прокси, базы выбирают сервер БД
         val pages = JPanel(java.awt.CardLayout()).apply {
             add(dbsPage, "0"); add(serversView.proxiesPanel, "1"); add(serversView.serversPanel, "2"); add(tunnelsPanel, "3")
-            add(serversView.dbServersPanel, "4"); add(serversView.keychainPanel, "5"); add(serversView.knownHostsPanel, "6")
+            add(serversView.dbServersPanel, "4"); add(serversView.keychainPanel, "5"); add(serversView.knownHostsPanel, "6"); add(vpnPanel, "7")
         }
         // пункты меню со значками тех же рисунков и цветов, что у плиток разделов
         // порядок пунктов: сначала серверы СУБД, затем базы (серверы настраивают до баз), потом остальные разделы; ключ это имя карточки страницы
-        val navKeys = listOf("4", "0", "1", "2", "3", "5", "6")
+        val navKeys = listOf("4", "0", "1", "7", "2", "3", "5", "6")
         val navIcons = listOf(
-            TileIcon(TileGlyph.DATABASE, Color(0xDD7A1F)), TileIcon(TileGlyph.DATABASE, Color(0x3B7DD8)), TileIcon(TileGlyph.PROXY_SOCKS, Color(0xB5517F)), TileIcon(TileGlyph.SERVER, Color(0x1F5FA8)),
+            TileIcon(TileGlyph.DATABASE, Color(0xDD7A1F)), TileIcon(TileGlyph.DATABASE, Color(0x3B7DD8)), TileIcon(TileGlyph.PROXY_SOCKS, Color(0xB5517F)), TileIcon(TileGlyph.SHIELD, Color(0x2F7D4F)), TileIcon(TileGlyph.SERVER, Color(0x1F5FA8)),
             TileIcon(TileGlyph.TUNNEL, Color(0x2E7D6B)), TileIcon(TileGlyph.KEY, Color(0x6B5BA6)), TileIcon(TileGlyph.SHIELD, Color(0x5E6B7A)),
         )
-        val nav = javax.swing.JList(arrayOf(t("srv.nav.dbServers"), t("srv.nav.dbs"), t("srv.nav.proxies"), t("srv.nav.servers"), t("srv.nav.tunnels"), t("srv.nav.keychain"), t("srv.nav.knownHosts"))).apply {
+        val nav = javax.swing.JList(arrayOf(t("srv.nav.dbServers"), t("srv.nav.dbs"), t("srv.nav.proxies"), t("srv.nav.vpn"), t("srv.nav.servers"), t("srv.nav.tunnels"), t("srv.nav.keychain"), t("srv.nav.knownHosts"))).apply {
             selectionMode = javax.swing.ListSelectionModel.SINGLE_SELECTION
             border = BorderFactory.createEmptyBorder(8, 6, 8, 6)
             // три группы: серверы СУБД и базы, разделы настроек подключения, служебный раздел (известные хосты); перед второй и третьей зазор с тонкой линией
-            val groupStarts = setOf(2, 6)
+            val groupStarts = setOf(2, 7)
             val lineColor = javax.swing.UIManager.getColor("Component.borderColor") ?: Color.LIGHT_GRAY
             cellRenderer = object : javax.swing.DefaultListCellRenderer() {
                 override fun getListCellRendererComponent(l: javax.swing.JList<*>?, v: Any?, i: Int, sel: Boolean, focus: Boolean): Component {
@@ -690,7 +691,7 @@ class DbExplorer(
                 val key = navKeys[selectedIndex]
                 lastNavKey = key
                 (pages.layout as java.awt.CardLayout).show(pages, key)
-                if (key == "3") tunnelsPanel.refresh() else if (key != "0") serversView.refreshAll()
+                if (key == "3") tunnelsPanel.refresh() else if (key == "7") vpnPanel.refresh() else if (key != "0") serversView.refreshAll()
             }
             // при первом открытии окна «Базы данных», дальше раздел, где были в последний раз
             selectedIndex = navKeys.indexOf(lastNavKey).coerceAtLeast(0)
@@ -1038,8 +1039,9 @@ class DbExplorer(
     }
 
     private fun connectingText(e: DbEntry): String {
-        val seconds = connecting[e]?.let { ((System.nanoTime() - it.startedAt) / 1_000_000_000L).toInt() } ?: 0
-        return t("registry.card.connectingTimer", seconds, ConnectGuard.seconds)
+        val progress = connecting[e]?.progress
+        progress?.preparing?.let { return t("vpn.state.preparing", it.what, it.seconds()) }
+        return t("registry.card.connectingTimer", progress?.watch?.seconds() ?: 0, ConnectGuard.seconds)
     }
 
     /** Крутилка в строке и в карточке, пока идёт подключение; останавливается, когда подключений не осталось. */
@@ -1147,10 +1149,12 @@ class DbExplorer(
         // в узкой карточке ссылка действия переносится на вторую строку, чтобы не уходить за край
         val gap = if (cardPanel.width in 1..279) "<br>" else " &nbsp; "
         button.text = when {
-            connecting.containsKey(e) -> "<html><font color='#B35900'>${connectingText(e)}</font>$gap<font color='$link'><u>${t("registry.card.cancel")}</u></font></html>"
+            // строка короткая, чтобы «Отмена» не уезжала за край: что именно идёт и сколько, в подсказке
+            connecting.containsKey(e) -> "<html><font color='#B35900'>${t("registry.card.connecting")}</font>$gap<font color='$link'><u>${t("registry.card.cancel")}</u></font></html>"
             connections.containsKey(e) -> "<html><font color='#2E7D32'>${t("registry.card.connected")}</font>$gap<font color='$link'><u>${t("registry.card.disconnect")}</u></font></html>"
             else -> "<html><font color='#6F7580'>${t("registry.card.notConnected")}</font>$gap<font color='$link'><u>${t("registry.card.connect")}</u></font></html>"
         }
+        if (connecting.containsKey(e)) button.toolTipText = "<html>${connectingText(e)}<br>${t("registry.card.cancel.tip")}</html>"
         button.icon = when {
             connecting.containsKey(e) -> Icons.spinner(spinnerPhase, tint = RunStripe.accentFor(e))
             connections.containsKey(e) -> Icons.dot(Color(0x2E7D32))
@@ -1430,7 +1434,7 @@ class DbExplorer(
         // подключение это только открытие соединения: список объектов для дерева читается следом отдельно (refresh), и его ошибка
         // не рвёт подключение
         val worker = object : SwingWorker<Db, Unit>() {
-            override fun doInBackground(): Db = ConnectGuard.run(seconds) { Db(entry.profile(password), entry.name) }
+            override fun doInBackground(): Db = ConnectGuard.run(seconds, attempt.progress) { Db(entry.profile(password), entry.name) }
 
             override fun done() {
                 if (attempt.cancelled) {
@@ -1853,7 +1857,7 @@ class DbExplorer(
         val password = Ui.passwordField(0, src?.let { SecretStore.app.get(it.secretId) } ?: "")
         val charset = JComboBox(connectionCharsets).apply { isEditable = true; selectedItem = src?.charset ?: "UTF8" }
         val savePassword = JCheckBox(t("db.savePassword"), src?.let { SecretStore.app.has(it.secretId) } == true)
-        // сервер БД из списка серверов обязателен (docs/SERVERS.md): хост, порт, драйвер, туннель, прокси и вход по умолчанию берутся оттуда
+        // сервер БД из списка серверов обязателен (docs/ssh/servers-tunnels.md): хост, порт, драйвер, туннель, прокси и вход по умолчанию берутся оттуда
         lateinit var onServerChanged: () -> Unit
         val dbServerBox = run {
             val all = Servers.dbServers.sortedBy { it.name.lowercase() }

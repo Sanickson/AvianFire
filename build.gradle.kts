@@ -14,8 +14,8 @@ group = "avianfire"
 // на самом теге 1.1, дальше 1.1.1, 1.1.2 и так далее; без git или без тега просто 1.1.
 // В публичном репозитории истории нет, поэтому tools/publish.sh подставляет сюда готовое значение (fixedVersion).
 // Попадает в version.properties (AppVersion.kt), имя jar и пакеты jpackage.
-val baseVersion = "1.3"
-val fixedVersion: String? = "1.3"
+val baseVersion = "1.4"
+val fixedVersion: String? = "1.4"
 fun commitsSinceBaseTag(): Int? = try {
     val p = ProcessBuilder("git", "rev-list", "--count", "v$baseVersion..HEAD").directory(rootDir).redirectErrorStream(true).start()
     val text = p.inputStream.bufferedReader().readText().trim()
@@ -134,6 +134,9 @@ val packageApp = tasks.register("packageApp") {
         val out = File(root, "out").apply { deleteRecursively(); mkdirs() }
         val runtime = File(root, "runtime").apply { deleteRecursively() }
         val lib = File(tasks.installDist.get().destinationDir, "lib")
+        // тексты лицензий обязаны идти вместе с программой: всё из lib попадает в установщик
+        listOf("LICENSE", "NOTICE").forEach { File(projectDir, it).copyTo(File(lib, it), true) }
+        File(projectDir, "licenses").copyRecursively(File(lib, "licenses"), true)
         val ver = project.version.toString()
         // установщики (в первую очередь MSI) ждут major.minor.build: у версии из двух цифр добавляется .0 только в пакете
         val pkgVer = if (ver.count { it == '.' } == 1) "$ver.0" else ver
@@ -175,7 +178,7 @@ val packageApp = tasks.register("packageApp") {
 
         val common = mutableListOf(
             jdkTool("jpackage"), "--name", "AvianFire", "--app-version", pkgVer, "--vendor", "AvianFire", "--description", "SQL client for Firebird 2.5-5.0",
-            "--copyright", "Apache-2.0", "--runtime-image", runtime.absolutePath, "--dest", out.absolutePath,
+            "--copyright", "GPL-3.0", "--runtime-image", runtime.absolutePath, "--dest", out.absolutePath,
         )
         if (icon != null) common += listOf("--icon", icon)
         val mainJar = "avianfire-$ver.jar"

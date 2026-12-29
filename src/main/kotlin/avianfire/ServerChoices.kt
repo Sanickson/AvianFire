@@ -175,6 +175,13 @@ class PickField<T : Any>(
     /** Выбирает [v] без вызова [onChange]. */
     fun set(v: T?) { value = v; show() }
 
+    /** Меняет подсказку пустого поля; она же всплывающая, если текст не помещается. */
+    fun hint(text: String) {
+        state.putClientProperty(com.formdev.flatlaf.FlatClientProperties.PLACEHOLDER_TEXT, text)
+        state.toolTipText = text.ifEmpty { null }
+        state.repaint()
+    }
+
     fun setEnabled(on: Boolean) { button.isEnabled = on; state.isEnabled = on }
 
     private fun show() {
@@ -240,7 +247,8 @@ object ServerTiles {
             else -> TileGlyph.SERVER to serverColor
         }
         val badge = runCatching { Servers.effective(s.login).auth }.getOrNull()?.let { when (it) { Auth.PASSWORD -> "P"; Auth.KEY -> "K"; Auth.AGENT -> "A" } }
-        return Tile(s.id, s.name, "${s.host}:${s.sshPort}", glyph, color, badge = badge)
+        val through = Servers.vpn(s.vpnId)?.let { " · L2TP ${it.name}" }.orEmpty()
+        return Tile(s.id, s.name, "${s.host}:${s.sshPort}$through", glyph, color, badge = badge)
     }
 
     fun proxy(p: ProxyEntry): Tile {
@@ -261,7 +269,8 @@ object ServerTiles {
             Servers.isLocal(d) -> TileGlyph.DATABASE_LOCAL to dbLocalColor
             else -> TileGlyph.DATABASE to dbColor
         }
-        return Tile(d.id, d.name, "$target$driver", glyph, color, badge = jaybirdNumber(d.engine))
+        val through = Servers.vpn(d.vpnId)?.let { " · L2TP ${it.name}" }.orEmpty()
+        return Tile(d.id, d.name, "$target$driver$through", glyph, color, badge = jaybirdNumber(d.engine))
     }
 
     fun keychain(e: KeychainEntry): Tile {
@@ -294,7 +303,7 @@ object ServerTiles {
                 badge = when { info.manual && info.users > 0 -> "MA"; info.manual -> "M"; else -> "A" }
             }
         }
-        return Tile(key, title, sub, glyph, color, badge = badge)
+        return Tile(key, title, sub, glyph, color, badge = badge, mark = f?.let { if (it.vpnId.isEmpty()) "SSH" else "L2TP" })
     }
 
     fun forward(f: PortForward): Tile = tunnel("fwd:${f.id}", f.name, f, Tunnels.list().firstOrNull { it.key == "fwd:${f.id}" }, null)
@@ -326,6 +335,7 @@ object ServerTiles {
     fun usageOfKeychain(e: KeychainEntry): UsageGroups = listOf(
         t("srv.used.list.sshServers") to Servers.servers.filter { it.login.keychainId == e.id }.map { it.name },
         t("srv.used.list.proxies") to Servers.proxies.filter { it.keychainId == e.id }.map { it.name },
+        t("vpn.title") to Servers.vpns.filter { it.keychainId == e.id }.map { it.name },
         t("srv.used.list.dbServers") to Servers.dbServers.filter { it.login.keychainId == e.id }.map { it.name },
         t("srv.used.list.dbs") to entries().filter { it.keychainId == e.id }.map { it.name },
     )
@@ -395,6 +405,29 @@ object ServerTiles {
         t("srv.pick.proxy"), { Servers.proxies.sortedBy { it.name.lowercase() } }, ::proxy,
         { ServerDialogs.editProxy(it, null) }, { w, p -> ServerDialogs.editProxy(w, p) }, ::deleteProxy, { w, x -> ServerDialogs.editProxy(w, null, x) }, ::usageOfProxy, t("srv.empty.proxies"), { it.id },
     )
+
+    val vpns = Choice<VpnEntry>(
+        t("vpn.pick"), { Servers.vpns.sortedBy { it.name.lowercase() } }, ::vpn,
+        { ServerDialogs.editVpn(it, null) }, { w, v -> ServerDialogs.editVpn(w, v) }, ::deleteVpn, { w, x -> ServerDialogs.editVpn(w, null, x) }, ::usageOfVpn, Vpns.help(), { it.id },
+    )
+
+    fun vpn(v: VpnEntry): Tile = Tile(v.id, v.name, "${v.loginUser}@${v.host}", TileGlyph.SHIELD, Color(0x2F7D4F))
+
+    fun usageOfVpn(v: VpnEntry): UsageGroups = listOf(
+        t("srv.used.list.forwards") to Servers.forwards.filter { it.vpnId == v.id }.map { it.name },
+        t("srv.used.list.sshServers") to Servers.servers.filter { it.vpnId == v.id }.map { it.name },
+        t("srv.used.list.dbServers") to Servers.dbServers.filter { it.vpnId == v.id }.map { it.name },
+    )
+
+    fun deleteVpn(owner: Window?, v: VpnEntry): Boolean {
+        val usage = Servers.Usage(dbServers = Servers.dbServers.count { it.vpnId == v.id }, servers = Servers.servers.count { it.vpnId == v.id }, forwards = Servers.forwards.count { it.vpnId == v.id })
+        if (!ServerDialogs.confirmDelete(owner, v.name, usage, "vpn.confirmDeleteUsed")) return false
+        Servers.removeVpn(v.id, entries())
+        // контейнер мог остаться поднятым туннелями: убирается в фоне
+        Thread { runCatching { Vpns.disconnect(v.id) } }.start()
+        changed()
+        return true
+    }
 
     val dbServers = Choice<DbServer>(
         t("srv.pick.dbServer"), { Servers.dbServers.sortedBy { it.name.lowercase() } }, ::dbServer,

@@ -8,7 +8,7 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /*
- * Серверы, серверы БД, связка ключей и SSH-туннели (модель и решения: docs/SERVERS.md).
+ * Серверы, серверы БД, связка ключей и SSH-туннели (модель и решения: docs/ssh/servers-tunnels.md).
  * Здесь данные и их хранение; сам туннель в SshTunnels.kt. Секреты (пароли, passphrase) лежат в SecretStore, в файлах только их id.
  */
 
@@ -27,9 +27,33 @@ class ProxySpec(
     var port: Int = 1080,
     var user: String = "",
     var secretId: String = "",
+    /** Не прокси из списка, а VPN ([VpnEntry]): адрес и порт SOCKS5 появляются, когда туннель поднимет VPN; [host] тогда его название. */
+    var vpnId: String = "",
 ) {
     val secretKey: String get() = secretId.ifEmpty { UUID.randomUUID().toString().also { secretId = it } }
-    fun copyOf() = ProxySpec(kind, host, port, user, secretId)
+    fun copyOf() = ProxySpec(kind, host, port, user, secretId, vpnId)
+}
+
+/** VPN L2TP/IPsec: поднимается в контейнере Docker ([Vpns]). Пароль и общий ключ в SecretStore под [secretId] и [pskSecretId]. */
+@Serializable
+class VpnEntry(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var host: String = "",
+    var user: String = "",
+    var secretId: String = UUID.randomUUID().toString(),
+    var pskSecretId: String = UUID.randomUUID().toString(),
+    /** Постоянный порт SOCKS5 на 127.0.0.1; 0: любой свободный при каждом подключении. */
+    var port: Int = 0,
+    /** Запись связки со входом; пусто: собственные [user] и [secretId]. */
+    var keychainId: String = "",
+    /** Раз в сколько секунд пинговать сервер через туннель, чтобы он не отключил за простой; 0: не пинговать. */
+    var ping: Int = 60,
+) {
+    override fun toString() = name
+    /** Пользователь и id секрета пароля с учётом связки. */
+    val loginUser: String get() = Servers.keychainEntry(keychainId)?.credential?.user ?: user
+    val loginSecretId: String get() = Servers.keychainEntry(keychainId)?.credential?.secretId ?: secretId
 }
 
 /** Запись списка прокси: серверы и серверы БД выбирают её по [id]. Пароль в SecretStore под [secretId]. */
@@ -94,6 +118,8 @@ class Server(
     var color: String? = null,
     /** Пароль `sudo` в [SecretStore] под этим id (пусто: не задан); терминал предлагает его пунктом меню «Вставить пароль sudo». */
     var sudoSecretId: String = "",
+    /** Ходить через VPN ([VpnEntry]) вместо прокси; как и прокси, только у первого звена. */
+    var vpnId: String = "",
     /** Прежнее поле (прокси внутри сервера): только для переноса старых файлов ([Servers.migrate]). */
     var proxy: ProxySpec? = null,
 ) {
@@ -120,6 +146,8 @@ class PortForward(
     var remoteHost: String = "",
     var remotePort: Int = 3050,
     var lastAutoPort: Int = 0,
+    /** Проброс через VPN ([VpnEntry]) вместо сервера SSH: тогда [serverId] пуст, а [remoteHost] это адрес за VPN. */
+    var vpnId: String = "",
 ) {
     override fun toString() = name
     val auto: Boolean get() = localPort.isBlank() || localPort.trim().equals(AUTO_PORT, ignoreCase = true)
@@ -142,6 +170,8 @@ class DbServer(
     var engine: String = Engines.DEFAULT_ID,
     var login: Credential = Credential(),
     var proxyId: String = "",
+    /** Ходить через VPN ([VpnEntry]) при прямом подключении, вместо прокси. */
+    var vpnId: String = "",
     /** Прежнее поле (прокси внутри сервера БД): только для переноса старых файлов ([Servers.migrate]). */
     var proxy: ProxySpec? = null,
     var serverId: String = "",
@@ -193,6 +223,7 @@ class KnownHost(var host: String = "", var port: Int = 22, var fingerprint: Stri
 class ServerBook(
     val servers: MutableList<Server> = mutableListOf(),
     val proxies: MutableList<ProxyEntry> = mutableListOf(),
+    val vpns: MutableList<VpnEntry> = mutableListOf(),
     val forwards: MutableList<PortForward> = mutableListOf(),
     val dbServers: MutableList<DbServer> = mutableListOf(),
     val keychain: MutableList<KeychainEntry> = mutableListOf(),
@@ -269,12 +300,25 @@ object Servers {
      */
     fun nextTunnelPort(existing: List<PortForward> = forwards): Int {
         val used = existing.mapNotNull { it.fixedPort?.takeIf { p -> p > 0 } }.toSet()
-        fun free(p: Int) = p !in used && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
+        // порты VPN заняты, но счёт туннелей не сдвигают: у них свой диапазон
+        val vpnPorts = vpns.map { it.port }.toSet()
+        fun free(p: Int) = p !in used && p !in vpnPorts && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
         var p = (used.maxOrNull() ?: (TUNNEL_PORT_BASE - 1)) + 1
         while (p <= 65535) { if (free(p)) return p; p++ }
         p = TUNNEL_PORT_BASE
         while (p < 65535) { if (free(p)) return p; p++ }
         error(t("srv.err.noFreePort"))
+    }
+
+    /** С этого порта подбирается постоянный порт SOCKS5 у VPN (рядом с обычным для SOCKS 1080). */
+    const val VPN_PORT_BASE = 10800
+
+    /** Первый свободный порт от [VPN_PORT_BASE]: не занятый другим VPN, туннелем или чужой программой на 127.0.0.1. */
+    fun nextVpnPort(): Int {
+        val used = vpns.map { it.port }.toSet() + forwards.mapNotNull { it.fixedPort }
+        return (VPN_PORT_BASE..65535).firstOrNull { p ->
+            p !in used && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
+        } ?: error(t("srv.err.noFreePort"))
     }
 
     @Synchronized
@@ -289,6 +333,24 @@ object Servers {
     val servers: List<Server> get() = book().servers
     val proxies: List<ProxyEntry> get() = book().proxies
     val forwards: List<PortForward> get() = book().forwards
+    val vpns: List<VpnEntry> get() = book().vpns
+
+    fun vpn(id: String): VpnEntry? = id.takeIf { it.isNotEmpty() }?.let { book().vpns.firstOrNull { v -> v.id == id } }
+
+    /** Как дойти до первого звена или до Firebird напрямую: через VPN, через прокси или (`null`) без них. */
+    fun accessSpec(proxyId: String, vpnId: String): ProxySpec? =
+        vpn(vpnId)?.let { ProxySpec(host = it.name, port = 0, vpnId = it.id) } ?: proxy(proxyId)?.toSpec()
+
+    fun removeVpn(id: String, entries: List<DbEntry> = emptyList(), secrets: SecretStore = SecretStore.app) {
+        val v = book().vpns.firstOrNull { it.id == id } ?: return
+        // пробросы через него удаляются, как при удалении сервера SSH: их серверы СУБД и базы переходят на прямой адрес
+        for (f in forwards.filter { it.vpnId == id }) removeForward(f.id, entries)
+        servers.filter { it.vpnId == id }.forEach { it.vpnId = "" }
+        dbServers.filter { it.vpnId == id }.forEach { it.vpnId = "" }
+        secrets.remove(v.secretId); secrets.remove(v.pskSecretId)
+        book().vpns.remove(v)
+        save()
+    }
     val dbServers: List<DbServer> get() = book().dbServers
     val keychain: List<KeychainEntry> get() = book().keychain
 
@@ -318,8 +380,8 @@ object Servers {
     fun canVia(server: Server, via: Server): Boolean = runCatching { chain(via).none { it.id == server.id } }.getOrDefault(false)
 
     /** Где используется запись: число баз, серверов БД, серверов и пробросов (для подтверждения удаления). */
-    class Usage(val dbs: Int = 0, val dbServers: Int = 0, val servers: Int = 0, val forwards: Int = 0, val proxies: Int = 0) {
-        val total: Int get() = dbs + dbServers + servers + forwards + proxies
+    class Usage(val dbs: Int = 0, val dbServers: Int = 0, val servers: Int = 0, val forwards: Int = 0, val proxies: Int = 0, val vpns: Int = 0) {
+        val total: Int get() = dbs + dbServers + servers + forwards + proxies + vpns
     }
 
     // ---------- ссылки из реестра баз ----------
@@ -350,6 +412,7 @@ object Servers {
         dbServers = dbServers.count { it.login.keychainId == id },
         servers = servers.count { it.login.keychainId == id },
         proxies = proxies.count { it.keychainId == id },
+        vpns = vpns.count { it.keychainId == id },
     )
 
     // ---------- разрешение входа ----------
@@ -384,6 +447,7 @@ object Servers {
 
     /** Маршрут туннеля одной строкой: «локальный порт → сервер:порт» или «локальный порт → сервер → адрес:порт», если проброс идёт не на сам сервер. */
     fun describeForward(f: PortForward, local: String = f.localPort): String {
+        if (f.vpnId.isNotEmpty()) return "$local → VPN ${vpn(f.vpnId)?.name ?: "?"} → ${f.remoteHost}:${f.remotePort}"
         val server = server(f.serverId)?.name ?: "?"
         return "$local → " + if (f.remoteHost.isBlank()) "$server:${f.remotePort}" else "$server → ${f.remoteHost}:${f.remotePort}"
     }
@@ -396,6 +460,7 @@ object Servers {
     /** Описание маршрута: «через a:22 → b:22, порт auto» или «через прокси host:port». */
     fun describe(r: RouteSpec): String {
         val port = if (r.auto) t("srv.port.auto") else r.tunnelPort
+        if (r.hops.isEmpty() && r.fbProxy?.vpnId?.isNotEmpty() == true) return t("vpn.route", r.fbProxy?.host.orEmpty())
         return if (r.hops.isEmpty()) t("srv.route.proxyOnly", r.fbProxy?.host.orEmpty(), r.fbProxy?.port ?: 0)
         else t("srv.route.text", r.hops.joinToString(" → ") { "${it.host}:${it.port}" }, port)
     }
@@ -437,14 +502,14 @@ object Servers {
         val server = server(f.serverId) ?: error(t("servers.serverMissing", f.name))
         val hops = chain(server).mapIndexed { i, srv ->
             // прокси первого звена от компьютера; у следующих «внутренние» прокси в первой версии не поддерживаются (поле заблокировано)
-            HopSpec(srv.host, srv.sshPort, srv.login, if (i == 0) proxy(srv.proxyId)?.toSpec() else null)
+            HopSpec(srv.host, srv.sshPort, srv.login, if (i == 0) accessSpec(srv.proxyId, srv.vpnId) else null)
         }
         return RouteSpec(hops.toMutableList(), f.localPort, f.remoteHost, f.remotePort, null, f.lastAutoPort)
     }
 
     /** Маршрут до самого сервера SSH (без проброса порта): цепочка звеньев, последнее это [s]. */
     fun routeOf(s: Server): RouteSpec {
-        val hops = chain(s).mapIndexed { i, srv -> HopSpec(srv.host, srv.sshPort, srv.login, if (i == 0) proxy(srv.proxyId)?.toSpec() else null) }
+        val hops = chain(s).mapIndexed { i, srv -> HopSpec(srv.host, srv.sshPort, srv.login, if (i == 0) accessSpec(srv.proxyId, srv.vpnId) else null) }
         return RouteSpec(hops.toMutableList(), AUTO_PORT, "", 22, null, 0)
     }
 
@@ -455,8 +520,12 @@ object Servers {
     fun requestOf(s: Server): TunnelRequest = TunnelRequest("ssh:${s.id}", routeOf(s), "", s.name, probeOnly = true)
 
     /** Запрос на туннель проброса (ключ `fwd:<id>`: им пользуются и базы, и ручное открытие в разделе «Туннели»). */
-    fun requestOf(f: PortForward): TunnelRequest =
-        TunnelRequest("fwd:${f.id}", routeOf(f), "", f.name, { p -> f.lastAutoPort = p; save() })
+    fun requestOf(f: PortForward): TunnelRequest {
+        if (f.vpnId.isEmpty()) return TunnelRequest("fwd:${f.id}", routeOf(f), "", f.name, { p -> f.lastAutoPort = p; save() })
+        // без звеньев SSH: локальный порт ретранслятора ведёт через SOCKS5 VPN прямо на адрес за ним
+        val spec = accessSpec("", f.vpnId) ?: error(t("vpn.err.missing"))
+        return TunnelRequest("fwd:${f.id}", RouteSpec(mutableListOf(), f.localPort, "", f.remotePort, spec, f.lastAutoPort), f.remoteHost, f.name, { p -> f.lastAutoPort = p; save() })
+    }
 
     /**
      * Запрос на туннель сервера БД: его проброса; без проброса, но с прокси до Firebird, ретранслятор прокси (звеньев нет, ключ `srv:<id>`);
@@ -464,7 +533,7 @@ object Servers {
      */
     fun requestOf(d: DbServer): TunnelRequest? {
         forward(d.forwardId)?.let { return requestOf(it) }
-        val spec = proxy(d.proxyId)?.toSpec()?.takeIf { it.host.isNotBlank() } ?: return null
+        val spec = accessSpec(d.proxyId, d.vpnId)?.takeIf { it.host.isNotBlank() } ?: return null
         return TunnelRequest("srv:${d.id}", RouteSpec(mutableListOf(), AUTO_PORT, "", d.fbPort, spec), d.host, d.name)
     }
 
@@ -500,6 +569,7 @@ object Servers {
         servers.filter { it.login.keychainId == id }.forEach { it.login = own(it.login, secrets) }
         dbServers.filter { it.login.keychainId == id }.forEach { it.login = own(it.login, secrets) }
         proxies.filter { it.keychainId == id }.forEach { p -> val c = own(Credential(keychainId = id), secrets); p.keychainId = ""; p.user = c.user; p.secretId = c.secretId }
+        vpns.filter { it.keychainId == id }.forEach { v -> val c = own(Credential(keychainId = id), secrets); v.keychainId = ""; v.user = c.user; v.secretId = c.secretId.ifEmpty { v.secretId } }
         for (e in entries) {
             if (e.keychainId == id) {
                 e.keychainId = ""

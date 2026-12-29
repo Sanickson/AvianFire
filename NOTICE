@@ -1,10 +1,25 @@
 AvianFire
-Copyright 2026 AvianFire contributors
+Copyright (C) 2026 AvianFire contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3 as published by the Free Software Foundation (see LICENSE).
+It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
 
 This product includes software developed by third parties; see their own licenses:
-- Jaybird (Firebird JDBC driver), LGPL-2.1
+- Jaybird (Firebird JDBC driver), LGPL-2.1-or-later
 - FlatLaf, Apache-2.0
 - AvianFire Sans (шрифт интерфейса по умолчанию) это Roboto (Google, Apache-2.0, https://github.com/googlefonts/roboto) с новым именем семейства; добавлены символы клавиш macOS ⌘ ⌥ ⇧ ⌃, стрелки и др. (Noto Sans Symbols и Symbols 2, SIL OFL 1.1, текст в OFL-Noto-Symbols.txt) и ↵ (Hack, MIT), остальные начертания не менялись: tools/make-avianfire-sans.py, файлы и текст лицензии в src/main/resources/fonts/avianfire-sans
 - AvianFire Mono (шрифт редактора по умолчанию) это изменённый Hack (https://github.com/source-foundry/Hack, v3.003): шаг знака и толщина контуров изменены, сборка tools/make-avianfire-mono.py, файлы в src/main/resources/fonts/avianfire-mono; Hack: MIT и Bitstream Vera License, текст в LICENSE.md рядом со шрифтами
 - RSyntaxTextArea and AutoComplete, BSD-3-Clause
 - kotlinx.serialization, Apache-2.0
+- java-keyring, BSD-3-Clause; с ним secret-service (MIT), dbus-java (MIT), jkeychain (BSD-2-Clause), hkdf (Apache-2.0)
+- JNA, LGPL-2.1-or-later или Apache-2.0
+- Bouncy Castle, Bouncy Castle Licence (по образцу MIT)
+- Apache MINA SSHD, Apache-2.0
+- JediTerm, LGPL-3.0
+- SLF4J (MIT), jcl-over-slf4j (Apache-2.0)
+- Kotlin standard library, JetBrains annotations, JSpecify, Apache-2.0
+
+Texts of these licenses are in the licenses/ directory; it is included in every installer together
+with LICENSE and this file.

@@ -45,7 +45,7 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
     }
 
     /** Базы, к которым идёт переподключение, и когда оно началось: вместо кнопки полоса показывает ожидание со счётчиком секунд. */
-    private val reconnectStarted = HashMap<DbEntry, Long>()
+    private val reconnectStarted = HashMap<DbEntry, ConnectGuard.Stopwatch>()
     private val busyLabel = javax.swing.JLabel().apply { foreground = java.awt.Color(0x8C1D18) }
     private val lossEast = JPanel(java.awt.CardLayout()).apply {
         isOpaque = false
@@ -91,6 +91,8 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
 
     /** Выбирает карточку центральной области: сервер SSH, экран приветствия (ничего не открыто) или область базы. */
     private fun updateCentral() {
+        // закрылась последняя база, а сервер SSH открыт: показывается он, а не «Подключения»
+        if (serverShown == null && dbTabs.activeEntry == null) dbTabs.lastServer()?.takeIf { it in serverPanels }?.let { return showServer(it) }
         val card = when {
             serverShown != null -> SERVER_AREA
             dbTabs.activeEntry == null -> WELCOME_AREA
@@ -237,7 +239,7 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
         SettingsStore.addListener { javax.swing.SwingUtilities.invokeLater { jMenuBar = buildMenu() } }
 
         // Cmd+Q и завершение по сигналу не проходят через windowClosing; closeAll безопасно вызывать повторно.
-        Runtime.getRuntime().addShutdownHook(Thread { explorer.closeAll() })
+        Runtime.getRuntime().addShutdownHook(Thread { explorer.closeAll(); Vpns.closeAll() })
 
         explorer.preferredEntry = { dbTabs.activeEntry }
         explorer.onHint = { windowNotices.warning(it, always = true) }
@@ -260,7 +262,12 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
         dbTabs.onOpenDatabases = { explorer.showDatabases() }
         dbTabs.menuFor = { explorer.menuFor(it) }
         dbTabs.tabMenuFor = { pane, index -> tabMenu(pane, index) }
-        dbTabs.onCloseProject = { explorer.disconnectEntry(it) }
+        dbTabs.onCloseProject = {
+            // крестик базы, нажатый из области сервера, оставляет на сервере, а не переключает на соседнюю базу
+            val server = serverShown
+            explorer.disconnectEntry(it)
+            if (server != null && server in serverPanels) showServer(server)
+        }
         dbTabs.onServerSelected = { showServer(it) }
         dbTabs.onServerClose = { closeServer(it) }
         dbTabs.serverMenuFor = { serverMenu(it) }
@@ -665,7 +672,9 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
         lossBanner.isVisible = reason != null
         if (entry != null && reason != null) lossLabel.text = t("loss.banner", entry.name, reason)
         val since = entry?.let { reconnectStarted[it] }
-        if (since != null) busyLabel.text = t("loss.reconnectingTimer", ((System.nanoTime() - since) / 1_000_000_000L).toInt(), ConnectGuard.seconds)
+        // время подъёма VPN в предел подключения не входит, поэтому и в счётчике его нет: пока он идёт, отсчёт свой
+        val vpnSeconds = Vpns.connectingSeconds()
+        if (since != null) busyLabel.text = if (vpnSeconds != null) t("vpn.state.connectingFor", vpnSeconds) else t("loss.reconnectingTimer", since.seconds(), ConnectGuard.seconds)
         (lossEast.layout as java.awt.CardLayout).show(lossEast, if (since != null) "busy" else "button")
         if (reconnectStarted.isEmpty()) reconnectTimer.stop() else if (!reconnectTimer.isRunning) reconnectTimer.start()
         lossBanner.revalidate(); lossBanner.repaint()
@@ -678,7 +687,7 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
     }
 
     override fun reconnecting(entry: DbEntry, running: Boolean) {
-        if (running) reconnectStarted[entry] = System.nanoTime() else reconnectStarted.remove(entry)
+        if (running) reconnectStarted[entry] = ConnectGuard.Stopwatch() else reconnectStarted.remove(entry)
         updateLossBanner()
     }
 

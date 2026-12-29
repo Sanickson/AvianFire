@@ -159,6 +159,9 @@ class DbTabs(private val closeTab: (ProxyTabs, Int) -> Unit) : JPanel(CardLayout
         return recent.getOrNull(1)
     }
 
+    /** Открытый сервер, который смотрели последним (или любой открытый); `null`, если серверов нет. */
+    fun lastServer(): String? = recent.filterIsInstance<String>().firstOrNull { it in serverButtons } ?: serverButtons.keys.firstOrNull()
+
     fun removeServer(id: String) {
         serverButtons.remove(id)?.let { group.remove(it); buttonsPanel.remove(it) }
         refresh()

@@ -41,6 +41,8 @@ class Tile(
     val extra: String? = null,
     /** Короткая метка в правом нижнем углу значка (например, номер драйвера). */
     val badge: String? = null,
+    /** Подпись внутри значка туннеля, между стрелками: через что он идёт. */
+    val mark: String? = null,
 )
 
 /**
@@ -150,7 +152,7 @@ class TileGrid : JPanel(null), Scrollable {
             val ix = 12; val iy = (height - box) / 2
             g.color = tile.accent
             g.fill(RoundRectangle2D.Float(ix.toFloat(), iy.toFloat(), box.toFloat(), box.toFloat(), 12f, 12f))
-            glyph(g, tile.glyph, ix, iy, box)
+            glyph(g, tile.glyph, ix, iy, box, tile.mark)
             tile.badge?.let { badge(g, it, ix, iy, box, tile.accent) }
             // справа точка состояния и подпись
             var right = width - 14
@@ -288,7 +290,7 @@ class TileGrid : JPanel(null), Scrollable {
         }
 
         /** Белый рисунок на цветном значке: [x], [y] левый верхний угол квадрата со стороной [s]. */
-        internal fun glyph(g: Graphics2D, kind: TileGlyph, x: Int, y: Int, s: Int) {
+        internal fun glyph(g: Graphics2D, kind: TileGlyph, x: Int, y: Int, s: Int, mark: String? = null) {
             g.color = Color.WHITE
             val u = s / 42f
             g.stroke = BasicStroke(2.2f * u, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
@@ -378,18 +380,28 @@ class TileGrid : JPanel(null), Scrollable {
                     g.fill(Ellipse2D.Float(cx - f(5f), cy - f(5f), f(10f), f(10f)))
                 }
                 TileGlyph.TUNNEL, TileGlyph.TUNNEL_OFF -> {
-                    // две стрелки туда и обратно; у закрытого туннеля они пунктиром
-                    if (kind == TileGlyph.TUNNEL_OFF) g.stroke = BasicStroke(2.2f * u, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10f, floatArrayOf(3f * u, 3.5f * u), 0f)
+                    // две стрелки туда и обратно; у закрытого туннеля они пунктиром. С подписью типа стрелки раздвинуты к краям
+                    val solid = BasicStroke(2.2f * u, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                    val line = if (kind == TileGlyph.TUNNEL_OFF) BasicStroke(2.2f * u, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10f, floatArrayOf(3f * u, 3.5f * u), 0f) else solid
                     val l = x + f(9f); val r = x + f(33f)
-                    g.draw(java.awt.geom.Line2D.Float(l, y + f(15f), r, y + f(15f)))
-                    g.stroke = BasicStroke(2.2f * u, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                    g.draw(java.awt.geom.Line2D.Float(r - f(5f), y + f(10f), r, y + f(15f)))
-                    g.draw(java.awt.geom.Line2D.Float(r - f(5f), y + f(20f), r, y + f(15f)))
-                    if (kind == TileGlyph.TUNNEL_OFF) g.stroke = BasicStroke(2.2f * u, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10f, floatArrayOf(3f * u, 3.5f * u), 0f)
-                    g.draw(java.awt.geom.Line2D.Float(l, y + f(27f), r, y + f(27f)))
-                    g.stroke = BasicStroke(2.2f * u, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-                    g.draw(java.awt.geom.Line2D.Float(l + f(5f), y + f(22f), l, y + f(27f)))
-                    g.draw(java.awt.geom.Line2D.Float(l + f(5f), y + f(32f), l, y + f(27f)))
+                    val top = y + f(if (mark == null) 15f else 10f)
+                    val bottom = y + f(if (mark == null) 27f else 32f)
+                    val head = f(if (mark == null) 5f else 4f)
+                    g.stroke = line
+                    g.draw(java.awt.geom.Line2D.Float(l, top, r, top))
+                    g.draw(java.awt.geom.Line2D.Float(l, bottom, r, bottom))
+                    g.stroke = solid
+                    g.draw(java.awt.geom.Line2D.Float(r - head, top - head, r, top))
+                    g.draw(java.awt.geom.Line2D.Float(r - head, top + head, r, top))
+                    g.draw(java.awt.geom.Line2D.Float(l + head, bottom - head, l, bottom))
+                    g.draw(java.awt.geom.Line2D.Float(l + head, bottom + head, l, bottom))
+                    if (mark != null) {
+                        val oldFont = g.font
+                        g.font = oldFont.deriveFont(Font.BOLD, f(11f))
+                        val width = g.fontMetrics.stringWidth(mark)
+                        g.drawString(mark, x + (s - width) / 2f, y + f(25f))
+                        g.font = oldFont
+                    }
                 }
             }
         }

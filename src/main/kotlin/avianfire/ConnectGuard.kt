@@ -23,7 +23,19 @@ object ConnectGuard {
     private val paused = java.util.concurrent.atomic.AtomicInteger()
 
     /** Этап подключения, на котором сейчас работает поток [run]: по нему сообщение о превышении времени говорит, что именно не удалось. */
-    private class Stage { @Volatile var describe: ((Int) -> String)? = null }
+    private class Stage(val progress: Progress?) { @Volatile var describe: ((Int) -> String)? = null }
+
+    /** Идущая подготовка, не входящая в предел: что поднимается (название) и сколько секунд. */
+    class Preparing(val what: String) {
+        private val start = System.nanoTime()
+        fun seconds(): Int = ((System.nanoTime() - start) / 1_000_000_000L).toInt()
+    }
+
+    /** То, что окно показывает во время одной попытки: счётчик против предела и подготовку перед ней (подъём VPN). */
+    class Progress {
+        val watch = Stopwatch()
+        @Volatile var preparing: Preparing? = null
+    }
     private val currentStage = ThreadLocal<Stage?>()
 
     /**
@@ -39,6 +51,16 @@ object ConnectGuard {
     fun <T> awaitingUser(block: () -> T): T {
         pauseBegin()
         try { return block() } finally { pauseEnd() }
+    }
+
+    /**
+     * Долгая подготовка к подключению (подъём VPN): в предел и в счётчик не входит, а окно, следящее за попыткой через [Progress],
+     * показывает, что именно сейчас поднимается.
+     */
+    fun <T> preparing(what: String, block: () -> T): T {
+        val progress = currentStage.get()?.progress
+        progress?.preparing = Preparing(what)
+        try { return awaitingUser(block) } finally { progress?.preparing = null }
     }
 
     // сколько всего прошло времени в ожиданиях пользователя (для отсчёта в окнах проверки)
@@ -79,8 +101,8 @@ object ConnectGuard {
     /** Время ожидания подключения из настроек, секунд. */
     val seconds: Int get() = SettingsStore.current.connectTimeoutSeconds.coerceIn(3, 600)
 
-    fun <T : AutoCloseable> run(seconds: Int = this.seconds, work: () -> T): T {
-        val stage = Stage()
+    fun <T : AutoCloseable> run(seconds: Int = this.seconds, progress: Progress? = null, work: () -> T): T {
+        val stage = Stage(progress)
         val future = CompletableFuture.supplyAsync({
             currentStage.set(stage)
             try { work() } finally { currentStage.remove() }

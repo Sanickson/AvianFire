@@ -13,13 +13,13 @@ import javax.swing.JTextField
 import javax.swing.JCheckBox
 
 /*
- * Окна правки сервера, сервера БД, записи связки ключей и собственного SSH-маршрута базы (docs/SERVERS.md).
+ * Окна правки сервера, сервера БД, записи связки ключей и собственного SSH-маршрута базы (docs/ssh/servers-tunnels.md).
  * Каждое возвращает изменённый или новый объект (уже записанный в [Servers]) или `null` по «Отмена».
  */
 object ServerDialogs {
     /** Звенья цепочки до [via] (внешние сначала), с прокси только у первого. */
     private fun hopsOf(via: Server?): List<HopSpec> =
-        via?.let { Servers.chain(it).mapIndexed { i, s -> HopSpec(s.host, s.sshPort, s.login, if (i == 0) Servers.proxy(s.proxyId)?.toSpec() else null) } }.orEmpty()
+        via?.let { Servers.chain(it).mapIndexed { i, s -> HopSpec(s.host, s.sshPort, s.login, if (i == 0) Servers.accessSpec(s.proxyId, s.vpnId) else null) } }.orEmpty()
 
     // ------------------------------------------------------------------------------------------ сервер
 
@@ -59,9 +59,8 @@ object ServerDialogs {
         val sudo = Ui.passwordField(18, src?.sudoSecretId?.takeIf { it.isNotEmpty() }?.let { SecretStore.app.get(it) }.orEmpty())
         g.row(t("srv.sudo"), sudo)
         g.note(t("srv.sudo.note"))
-        g.heading(t("srv.proxy"))
-        val proxy = ProxyChoice(src?.proxyId.orEmpty(), g) { parent }
-        applyVia = { proxy.block(if (via.value != null) t("srv.proxy.viaBlocked") else null) }
+        val route = RouteChoice(src?.proxyId.orEmpty(), src?.vpnId.orEmpty(), g) { parent }
+        applyVia = { route.block(if (via.value != null) t("srv.route.viaBlocked") else null) }
         applyVia()
 
         val check = JButton(t("srv.check"))
@@ -70,10 +69,11 @@ object ServerDialogs {
             val p = login.problem() ?: portProblem(port.text)
             if (host.text.isBlank()) return@addActionListener dialog.error(t("srv.err.host"))
             if (p != null) return@addActionListener dialog.error(p)
+            route.problem()?.let { return@addActionListener dialog.error(it) }
             val sshPort = port.text.trim().toInt()
             val viaServer = via.value
             val (cred, credLookup) = login.draft()
-            val px = proxy.selected?.toSpec()
+            val px = Servers.accessSpec(route.proxyId, route.vpnId)
             runCheck(dialog, check) {
                 val hops = hopsOf(viaServer) + HopSpec(host.text.trim(), sshPort, cred, if (viaServer == null) px else null)
                 // цель: сам SSH-порт этого сервера (проверка, что вход выполнен и канал открывается)
@@ -90,7 +90,7 @@ object ServerDialogs {
             when {
                 name.text.isBlank() -> t("srv.err.name")
                 host.text.isBlank() -> t("srv.err.host")
-                else -> portProblem(port.text) ?: login.problem()
+                else -> portProblem(port.text) ?: login.problem() ?: route.problem()
             }
         }
         if (!accepted) return null
@@ -108,7 +108,8 @@ object ServerDialogs {
             if (s.sudoSecretId.isEmpty() || s.sudoSecretId == src?.sudoSecretId && existing == null) s.sudoSecretId = UUID.randomUUID().toString()
             if (!SecretStore.app.put(s.sudoSecretId, sudoText)) warnSecret(parent)
         }
-        s.proxyId = if (s.viaId.isEmpty()) proxy.selectedId else s.proxyId
+        // за другим сервером SSH ни прокси, ни VPN не действуют; прежний прокси запоминается
+        if (s.viaId.isEmpty()) { s.proxyId = route.proxyId; s.vpnId = route.vpnId } else s.vpnId = ""
         if (existing == null) Servers.book().servers += s
         Servers.save()
         return s
@@ -117,7 +118,7 @@ object ServerDialogs {
     // ------------------------------------------------------------------------------------------ проброс
 
     fun editForward(parent: Window?, existing: PortForward?, template: PortForward? = null): PortForward? {
-        if (Servers.servers.isEmpty()) {
+        if (Servers.servers.isEmpty() && Servers.vpns.isEmpty()) {
             JOptionPane.showMessageDialog(parent, t("srv.err.noServers.forward"), t("srv.title.addForward"), JOptionPane.INFORMATION_MESSAGE)
             return null
         }
@@ -126,8 +127,14 @@ object ServerDialogs {
         val server = PickField(
             ServerTiles.servers, { parent }, noneText = t("srv.pick.server"),
             // у нового туннеля по умолчанию последний добавленный сервер SSH (новые записи дописываются в конец списка)
-            initial = src?.serverId?.let { Servers.server(it) } ?: Servers.servers.last(),
+            initial = src?.serverId?.let { Servers.server(it) } ?: Servers.servers.lastOrNull(),
         )
+        val vpn = PickField(ServerTiles.vpns, { parent }, noneText = t("vpn.pick"), initial = Servers.vpn(src?.vpnId.orEmpty()))
+        // через что идёт проброс
+        val kind = JComboBox(arrayOf(t("srv.server"), t("vpn.title")))
+        kind.selectedIndex = if (src?.vpnId?.isNotEmpty() == true || Servers.servers.isEmpty()) 1 else 0
+        val via = javax.swing.JPanel(java.awt.CardLayout()).apply { isOpaque = false; add(server.panel, "0"); add(vpn.panel, "1") }
+        fun viaVpn() = kind.selectedIndex == 1
         // локальный порт всегда конкретный; у нового туннеля поле пустое, порт подставляется кнопкой
         val local = JTextField(existing?.localPort?.takeUnless { it.equals(AUTO_PORT, true) }.orEmpty(), 8)
         val findPort = JButton(t("srv.forward.local.find")).apply {
@@ -144,23 +151,35 @@ object ServerDialogs {
         val remotePort = JTextField((src?.remotePort ?: 3050).toString()).apply { columns = 6 }
         val g = FormGrid()
         g.row(t("db.name"), name, 0)
-        g.row(t("srv.server"), server.panel)
+        // под названием: слева тип, справа выбор самого сервера или VPN
+        g.row(t("srv.forward.server"), javax.swing.JPanel(java.awt.BorderLayout(8, 0)).apply { isOpaque = false; add(kind, java.awt.BorderLayout.WEST); add(via) })
         g.row(t("srv.forward.local"), localRow)
         g.note(t("srv.forward.local.note"))
         g.row(t("srv.forward.remote"), g.pair(remoteHost, t("db.port"), remotePort))
-        g.note(t("srv.forward.remote.note"))
+        val remoteNote = FormGrid.noteLabel("")
+        g.alone(remoteNote, 2)
+        fun showKind() {
+            (via.layout as java.awt.CardLayout).show(via, kind.selectedIndex.toString())
+            // две строки в обоих случаях: высота окна при переключении не меняется
+            remoteNote.text = "<html><body style='width:330px'>${t(if (viaVpn()) "srv.forward.remote.vpnNote" else "srv.forward.remote.note")}</body></html>"
+        }
+        kind.addActionListener { showKind() }
+        showKind()
         val check = JButton(t("srv.check"))
         val dialog = ServerFormDialog(parent, t(if (existing == null) "srv.title.addForward" else "srv.title.editForward"), g.panel, check)
         fun problem(): String? = when {
             name.text.isBlank() -> t("srv.err.name")
-            server.value == null -> t("srv.err.server")
+            !viaVpn() && server.value == null -> t("srv.err.server")
+            viaVpn() && vpn.value == null -> t("srv.route.err.vpn")
+            viaVpn() && remoteHost.text.isBlank() -> t("srv.err.host")
             tunnelProblem(local.text) != null -> tunnelProblem(local.text)
             Servers.forwards.firstOrNull { it.id != existing?.id && it.fixedPort == local.text.trim().toInt() } != null ->
                 t("srv.err.tunnelPortUsed", Servers.forwards.first { it.id != existing?.id && it.fixedPort == local.text.trim().toInt() }.name)
+            Servers.vpns.any { it.port == local.text.trim().toInt() } -> t("vpn.err.portUsed")
             else -> portProblem(remotePort.text)
         }
         fun draft() = PortForward(
-            id = existing?.id ?: "draft", name = name.text.trim(), serverId = server.value!!.id,
+            id = existing?.id ?: "draft", name = name.text.trim(), serverId = if (viaVpn()) "" else server.value!!.id, vpnId = if (viaVpn()) vpn.value!!.id else "",
             localPort = local.text.trim(), remoteHost = remoteHost.text.trim(), remotePort = remotePort.text.trim().toInt(),
         )
         check.addActionListener {
@@ -183,7 +202,7 @@ object ServerDialogs {
         if (!dialog.show { problem() }) return null
         val f = existing ?: PortForward()
         val d = draft()
-        f.name = d.name; f.serverId = d.serverId; f.localPort = d.localPort; f.remoteHost = d.remoteHost; f.remotePort = d.remotePort
+        f.name = d.name; f.serverId = d.serverId; f.vpnId = d.vpnId; f.localPort = d.localPort; f.remoteHost = d.remoteHost; f.remotePort = d.remotePort
         if (existing == null) Servers.book().forwards += f
         Servers.save()
         return f
@@ -215,12 +234,11 @@ object ServerDialogs {
         g.heading(t("srv.defaultLogin"))
         val login = CredentialPanel(true, true, false, g) { parent }
         src?.let { login.load(it.login, clone = existing == null) }
-        g.heading(t("srv.fbProxy"))
-        val proxy = ProxyChoice(src?.proxyId.orEmpty(), g) { parent }
+        val route = RouteChoice(src?.proxyId.orEmpty(), src?.vpnId.orEmpty(), g) { parent }
         applyVia = {
             val f = via.value
             host.isEnabled = f == null; port.isEnabled = f == null
-            proxy.block(if (f != null) t("srv.proxy.forwardBlocked") else null)
+            route.block(if (f != null) t("srv.route.forwardBlocked") else null)
             if (f != null) { host.text = Servers.targetHost(f); port.text = f.remotePort.toString() }
         }
         applyVia()
@@ -230,12 +248,12 @@ object ServerDialogs {
         fun problem(): String? = when {
             name.text.isBlank() -> t("srv.err.name")
             via.value == null && host.text.isBlank() -> t("srv.err.host")
-            else -> portProblem(port.text) ?: login.problem()
+            else -> portProblem(port.text) ?: login.problem() ?: route.problem()
         }
         check.addActionListener {
             problem()?.let { return@addActionListener dialog.error(it) }
             val f = via.value
-            val px = proxy.selected?.toSpec()
+            val px = Servers.accessSpec(route.proxyId, route.vpnId)
             val h = host.text.trim(); val p = port.text.trim().toInt()
             runCheck(dialog, check) {
                 when {
@@ -265,7 +283,7 @@ object ServerDialogs {
         if (chosen == null) { d.host = host.text.trim(); d.fbPort = port.text.trim().toInt() } else { d.host = ""; d.fbPort = 3050 }
         d.engine = (engines.selectedItem as? Engine)?.id ?: Engines.DEFAULT_ID
         if (!login.apply(d.login)) warnSecret(parent)
-        d.proxyId = if (chosen == null) proxy.selectedId else d.proxyId
+        if (chosen == null) { d.proxyId = route.proxyId; d.vpnId = route.vpnId } else d.vpnId = ""
         if (existing == null) Servers.book().dbServers += d
         Servers.save()
         return d
@@ -300,6 +318,63 @@ object ServerDialogs {
         return e
     }
 
+    // ------------------------------------------------------------------------------------------ VPN
+
+    fun editVpn(parent: Window?, existing: VpnEntry?, template: VpnEntry? = null): VpnEntry? {
+        val src = existing ?: template
+        val name = JTextField((src?.name.orEmpty().let { if (existing == null && template != null) "$it (${t("db.copySuffix")})" else it }), 24)
+        val host = JTextField(src?.host.orEmpty())
+        val psk = Ui.passwordField(18, src?.let { SecretStore.app.get(it.pskSecretId) }.orEmpty())
+        // у копии порт пустой: два VPN на одном порту не поднимутся
+        val port = JTextField(existing?.port?.takeIf { it > 0 }?.toString().orEmpty(), 8)
+        val ping = JTextField((src?.ping ?: 60).toString(), 8)
+        val findPort = JButton(t("srv.forward.local.find")).apply {
+            addActionListener { runCatching { Servers.nextVpnPort() }.onSuccess { port.text = it.toString() } }
+        }
+        val g = FormGrid()
+        g.row(t("db.name"), name, 0)
+        g.row(t("vpn.host"), host)
+        g.row(t("vpn.psk"), psk)
+        g.row(t("vpn.port"), g.left(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
+            add(port); add(javax.swing.Box.createHorizontalStrut(6)); add(findPort)
+        }))
+        g.note(t("vpn.port.note"))
+        g.row(t("vpn.ping"), g.left(ping))
+        g.note(t("vpn.ping.note"))
+        g.heading(t("srv.login"))
+        val login = CredentialPanel(true, true, false, g) { parent }
+        src?.let { login.load(Credential(keychainId = it.keychainId, user = it.user, secretId = it.secretId), clone = existing == null) }
+        val dialog = ServerFormDialog(parent, t(if (existing == null) "vpn.add" else "vpn.edit"), g.panel)
+        fun portValue(): Int? = port.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull()?.takeIf { p -> p in 1..65535 } }
+        fun pingValue(): Int? = ping.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull()?.takeIf { s -> s == 0 || s in 5..3600 } }
+        val ok = dialog.show {
+            when {
+                name.text.isBlank() -> t("srv.err.name")
+                host.text.isBlank() -> t("vpn.err.host")
+                pingValue() == null -> t("vpn.err.ping")
+                psk.password.isEmpty() -> t("vpn.err.psk")
+                portValue() == null -> t("srv.err.port")
+                Servers.vpns.any { it.id != existing?.id && it.port > 0 && it.port == portValue() } -> t("vpn.err.portUsed")
+                else -> login.problem() ?: run {
+                    val (c, secrets) = login.draft()
+                    val secretId = runCatching { Servers.effective(c).secretId }.getOrDefault("")
+                    if (secretId.isEmpty() || secrets(secretId).isNullOrEmpty()) t("vpn.err.password") else null
+                }
+            }
+        }
+        if (!ok) return null
+        // у копии (шаблона) свои секреты: VpnEntry() даёт новые id
+        val v = existing ?: VpnEntry()
+        v.name = name.text.trim(); v.host = host.text.trim(); v.port = portValue() ?: 0; v.ping = pingValue() ?: 0
+        val c = Credential(keychainId = v.keychainId, user = v.user, secretId = v.secretId)
+        val saved = login.apply(c)
+        v.keychainId = c.keychainId; v.user = c.user; v.secretId = c.secretId
+        if (!(SecretStore.app.put(v.pskSecretId, String(psk.password)) && saved)) warnSecret(parent)
+        if (existing == null) Servers.book().vpns += v
+        Servers.save()
+        return v
+    }
+
     // ------------------------------------------------------------------------------------------ связка ключей
 
     fun editKeychain(parent: Window?, existing: KeychainEntry?, template: KeychainEntry? = null): KeychainEntry? {
@@ -328,6 +403,7 @@ object ServerDialogs {
             usage.dbs.takeIf { it > 0 }?.let { t("srv.used.dbs", it) }, usage.dbServers.takeIf { it > 0 }?.let { t("srv.used.dbServers", it) },
             usage.servers.takeIf { it > 0 }?.let { t("srv.used.servers", it) }, usage.forwards.takeIf { it > 0 }?.let { t("srv.used.forwards", it) },
             usage.proxies.takeIf { it > 0 }?.let { t("srv.used.proxies", it) },
+            usage.vpns.takeIf { it > 0 }?.let { t("srv.used.vpns", it) },
         )
         val text = if (used.isEmpty()) t("srv.confirm.delete", name) else t(key, name, used.joinToString(", "))
         return JOptionPane.showConfirmDialog(parent, text, t("action.delete"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.OK_OPTION

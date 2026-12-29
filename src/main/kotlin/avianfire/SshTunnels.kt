@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /*
- * SSH-туннели до Firebird (модель и решения: docs/SERVERS.md; проба библиотеки: SshTunnelSpikeTest).
+ * SSH-туннели до Firebird (модель и решения: docs/ssh/servers-tunnels.md; проба библиотеки: SshTunnelSpikeTest).
  * Один туннель на ключ (сервер БД или база со своим маршрутом), им пользуются все открытые базы (счётчик ссылок).
  * Звенья цепочки поднимаются по порядку: следующее звено достижимо через локальный порт предыдущего. Каждому звену свой SshClient
  * (свой отпечаток хоста, свой агент). Обрыв любой сессии помечает туннель потерянным; поднимает его заново только вызов [Tunnel.ensure].
@@ -216,6 +216,8 @@ class Tunnel internal constructor(val req: TunnelRequest) {
 
     private val hops = ArrayList<Hop>()
     private var relay: ProxyRelay? = null
+    /** VPN, поднятый для этого туннеля (прокси до первого звена или до Firebird); освобождается вместе с ним. */
+    private var vpn: VpnLease? = null
     private var tracker: AutoCloseable? = null
 
     /** Слушатели обрыва; вызываются из потока SSH. */
@@ -272,7 +274,9 @@ class Tunnel internal constructor(val req: TunnelRequest) {
     @Synchronized
     fun ensure() {
         check(!closed) { "tunnel is closed" }
-        if (alive()) return
+        val vpnLost = vpn?.let { !Vpns.isValid(it) } == true
+        if (alive() && !vpnLost) return
+        if (vpnLost) { dropFrom(0); relay?.close(); relay = null; releaseVpn() }
         broken = null
         // первое мёртвое звено
         var good = 0
@@ -288,6 +292,7 @@ class Tunnel internal constructor(val req: TunnelRequest) {
         } catch (e: Exception) {
             dropFrom(0)
             relay?.close(); relay = null
+            releaseVpn()
             throw if (e is TunnelException) e else TunnelException(e.message ?: e.toString(), e)
         }
     }
@@ -299,7 +304,11 @@ class Tunnel internal constructor(val req: TunnelRequest) {
         ConnectGuard.step { s -> t("explorer.connectTimeout.proxy", proxy.host, proxy.port, s) }
         val oldPort = port
         relay?.close()
-        val r = ProxyRelay(proxy, secretOf(proxy), req.targetHost, req.targetPort, localPortFor(oldPort))
+        val access = accessOf(proxy)
+        val r = ProxyRelay(access, secretOf(access), req.targetHost, req.targetPort, localPortFor(oldPort))
+        val fixed = req.route.fixedPort
+        // постоянный порт: занятый это ошибка, а не повод молча взять другой
+        if (fixed != null && r.port != fixed) { r.close(); throw TunnelException(t("tunnel.portBusy", fixed)) }
         relay = r
         port = r.port
         remember(r.port)
@@ -335,7 +344,8 @@ class Tunnel internal constructor(val req: TunnelRequest) {
                 inbound = f; host = "127.0.0.1"; portNo = p
             }
             proxy != null -> {
-                val r = ProxyRelay(proxy, secretOf(proxy), spec.host, spec.port, 0)
+                val access = accessOf(proxy)
+                val r = ProxyRelay(access, secretOf(access), spec.host, spec.port, 0)
                 inbound = r; host = "127.0.0.1"; portNo = r.port
             }
             else -> { host = spec.host; portNo = spec.port }
@@ -402,10 +412,21 @@ class Tunnel internal constructor(val req: TunnelRequest) {
         }
     }
 
+    /** Прокси в рабочем виде: для VPN поднимает его и даёт адрес его SOCKS5. Время подъёма VPN в ожидание подключения не входит. */
+    private fun accessOf(p: ProxySpec): ProxySpec {
+        if (p.vpnId.isEmpty()) return p
+        ConnectGuard.step { s -> t("vpn.connectTimeout", p.host, s) }
+        val lease = vpn ?: ConnectGuard.preparing(p.host) { Vpns.acquire(p.vpnId, req.secrets) }.also { vpn = it }
+        return ProxySpec(ProxyKind.SOCKS5, "127.0.0.1", lease.port)
+    }
+
+    private fun releaseVpn() { vpn?.close(); vpn = null }
+
     fun close() {
         closed = true
         dropFrom(0)
         relay?.close(); relay = null
+        releaseVpn()
     }
 
     /** Закрывает по просьбе пользователя: все, кто на нём сидит (базы), узнают об обрыве с причиной [reason]. */

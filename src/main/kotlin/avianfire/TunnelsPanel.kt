@@ -33,7 +33,7 @@ class TunnelsPanel(
         foreground = Color.GRAY; border = BorderFactory.createEmptyBorder(14, 16, 0, 0); verticalAlignment = javax.swing.SwingConstants.TOP
     }
     /** Идущие сейчас подключения вручную: отсчёт времени и сама задача (её можно отменить). */
-    private class Attempt(val watch: ConnectGuard.Stopwatch = ConnectGuard.Stopwatch(), var worker: SwingWorker<*, *>? = null)
+    private class Attempt(val progress: ConnectGuard.Progress = ConnectGuard.Progress(), var worker: SwingWorker<*, *>? = null)
     private val busy = HashMap<String, Attempt>()
     private var items: List<Item> = emptyList()
     private var signature: String? = null
@@ -101,7 +101,9 @@ class TunnelsPanel(
     private fun tileOf(item: Item, infos: Map<String, TunnelInfo>): Tile =
         ServerTiles.tunnel(
             item.key, item.title, item.forward, infos[item.key],
-            busy[item.key]?.let { t("tunnels.connecting.time", it.watch.seconds(), ConnectGuard.seconds) },
+            busy[item.key]?.let { a ->
+                a.progress.preparing?.let { t("vpn.state.preparing", it.what, it.seconds()) } ?: t("tunnels.connecting.time", a.progress.watch.seconds(), ConnectGuard.seconds)
+            },
         )
 
     /** Перечитывает проброс и туннели; плитки заменяются, только если что-то изменилось. */
@@ -155,7 +157,7 @@ class TunnelsPanel(
         busy[item.key] = attempt
         refresh()
         attempt.worker = object : SwingWorker<Tunnel, Unit>() {
-            override fun doInBackground(): Tunnel = ConnectGuard.run(ConnectGuard.seconds) { ManualOpen(req.getOrThrow()) }.tunnel
+            override fun doInBackground(): Tunnel = ConnectGuard.run(ConnectGuard.seconds, attempt.progress) { ManualOpen(req.getOrThrow()) }.tunnel
             override fun done() {
                 // отменённая попытка уже снята с учёта и ничего не показывает; туннель, который она успеет открыть, закроет ManualOpen.close
                 if (isCancelled) return

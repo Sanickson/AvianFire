@@ -498,6 +498,13 @@ object Icons {
                     g.color = ink; g.fill(arrow)
                 }
             }
+            "download" -> {
+                // стрелка вниз в лоток
+                val arrow = Path2D.Double()
+                arrow.moveTo(6.3, 1.5); arrow.lineTo(9.7, 1.5); arrow.lineTo(9.7, 6.0); arrow.lineTo(12.5, 6.0); arrow.lineTo(8.0, 11.0); arrow.lineTo(3.5, 6.0); arrow.lineTo(6.3, 6.0); arrow.closePath()
+                g.color = blue; g.fill(arrow)
+                g.color = ink; g.lineWidth(1.6f); g.drawLine(2, 11, 2, 14); g.drawLine(2, 14, 14, 14); g.drawLine(14, 14, 14, 11)
+            }
             "export" -> {
                 g.color = Color.WHITE; g.fillRoundRect(1, 2, 10, 10, 2, 2)
                 g.color = ink; g.lineWidth(1f); g.drawRoundRect(1, 2, 10, 10, 2, 2); g.drawLine(1, 6, 11, 6); g.drawLine(5, 2, 5, 12)
