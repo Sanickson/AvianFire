@@ -34,7 +34,10 @@ class ProxySpec(
     fun copyOf() = ProxySpec(kind, host, port, user, secretId, vpnId)
 }
 
-/** VPN L2TP/IPsec: поднимается в контейнере Docker ([Vpns]). Пароль и общий ключ в SecretStore под [secretId] и [pskSecretId]. */
+/**
+ * VPN L2TP/IPsec из приложения `vpn2port`: здесь только название и [appId], на [id] ссылаются серверы и туннели. Остальные поля это
+ * настройки из прежних версий, пока их не перенесли или не удалили ([legacy]); пароль и общий ключ в SecretStore.
+ */
 @Serializable
 class VpnEntry(
     var id: String = UUID.randomUUID().toString(),
@@ -43,14 +46,14 @@ class VpnEntry(
     var user: String = "",
     var secretId: String = UUID.randomUUID().toString(),
     var pskSecretId: String = UUID.randomUUID().toString(),
-    /** Постоянный порт SOCKS5 на 127.0.0.1; 0: любой свободный при каждом подключении. */
     var port: Int = 0,
     /** Запись связки со входом; пусто: собственные [user] и [secretId]. */
     var keychainId: String = "",
-    /** Раз в сколько секунд пинговать сервер через туннель, чтобы он не отключил за простой; 0: не пинговать. */
-    var ping: Int = 60,
+    /** Этот VPN в приложении vpn2port; пусто: не перенесён. */
+    var appId: String = "",
 ) {
     override fun toString() = name
+    val legacy: Boolean get() = host.isNotEmpty()
     /** Пользователь и id секрета пароля с учётом связки. */
     val loginUser: String get() = Servers.keychainEntry(keychainId)?.credential?.user ?: user
     val loginSecretId: String get() = Servers.keychainEntry(keychainId)?.credential?.secretId ?: secretId
@@ -301,24 +304,12 @@ object Servers {
     fun nextTunnelPort(existing: List<PortForward> = forwards): Int {
         val used = existing.mapNotNull { it.fixedPort?.takeIf { p -> p > 0 } }.toSet()
         // порты VPN заняты, но счёт туннелей не сдвигают: у них свой диапазон
-        val vpnPorts = vpns.map { it.port }.toSet()
-        fun free(p: Int) = p !in used && p !in vpnPorts && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
+        fun free(p: Int) = p !in used && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
         var p = (used.maxOrNull() ?: (TUNNEL_PORT_BASE - 1)) + 1
         while (p <= 65535) { if (free(p)) return p; p++ }
         p = TUNNEL_PORT_BASE
         while (p < 65535) { if (free(p)) return p; p++ }
         error(t("srv.err.noFreePort"))
-    }
-
-    /** С этого порта подбирается постоянный порт SOCKS5 у VPN (рядом с обычным для SOCKS 1080). */
-    const val VPN_PORT_BASE = 10800
-
-    /** Первый свободный порт от [VPN_PORT_BASE]: не занятый другим VPN, туннелем или чужой программой на 127.0.0.1. */
-    fun nextVpnPort(): Int {
-        val used = vpns.map { it.port }.toSet() + forwards.mapNotNull { it.fixedPort }
-        return (VPN_PORT_BASE..65535).firstOrNull { p ->
-            p !in used && runCatching { java.net.ServerSocket(p, 0, java.net.InetAddress.getLoopbackAddress()).use { true } }.getOrDefault(false)
-        } ?: error(t("srv.err.noFreePort"))
     }
 
     @Synchronized
@@ -340,6 +331,22 @@ object Servers {
     /** Как дойти до первого звена или до Firebird напрямую: через VPN, через прокси или (`null`) без них. */
     fun accessSpec(proxyId: String, vpnId: String): ProxySpec? =
         vpn(vpnId)?.let { ProxySpec(host = it.name, port = 0, vpnId = it.id) } ?: proxy(proxyId)?.toSpec()
+
+    /** Запись для VPN приложения: уже заведённая (со своим прежним названием) или новая с названием из приложения. */
+    fun linkVpn(appId: String, name: String): VpnEntry {
+        val v = book().vpns.firstOrNull { it.appId == appId && !it.legacy } ?: VpnEntry(name = name, appId = appId).also { book().vpns += it; save() }
+        return v
+    }
+
+    /** Перенесённые в приложение: остаются название и связь, настройки и свои секреты удаляются (записи связки ключей не трогаются). */
+    fun linkVpns(ids: Map<VpnEntry, String>, secrets: SecretStore = SecretStore.app) {
+        ids.forEach { (v, appId) ->
+            v.appId = appId
+            secrets.remove(v.secretId); secrets.remove(v.pskSecretId)
+            v.host = ""; v.user = ""; v.port = 0; v.keychainId = ""
+        }
+        save()
+    }
 
     fun removeVpn(id: String, entries: List<DbEntry> = emptyList(), secrets: SecretStore = SecretStore.app) {
         val v = book().vpns.firstOrNull { it.id == id } ?: return

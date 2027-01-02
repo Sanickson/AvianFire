@@ -208,14 +208,12 @@ class Settings(
     var checkUpdates: Boolean = true,
     /** Версия, о которой не напоминать (плашка обновления её не показывает); пусто: ничего не пропущено. */
     var skippedVersion: String = "",
-    /** Чем поднимать VPN L2TP, [VpnEngine.name], и свои пути к программам (пусто: искать самим), [VpnTools]. */
-    var vpnEngine: String = VpnEngine.AUTO.name,
+    /** Путь к программе vpn2port, если она не в обычном месте (пусто: искать самим), [VpnTools]. */
     var vpn2portPath: String = "",
-    var dockerPath: String = "",
 ) {
     fun copy() = Settings(
         language, author, templateKey, templates.map { it.copy() }.toMutableList(), hotkeys.toMutableMap(), syntaxColors.toMutableMap(),
-        editorOccurrences, occurrenceColor, literalColor, runHistorySize, sqlHistorySize, lastDirs.toMutableMap(), restoreWorkspace, tabsPlacement, fetchChunk, maxResultRows, grid.copy(), formatIndent, formatKeywords, formatTypes, formatFunctions, formatConstants, formatObjects, objectLists.toMutableMap(), connectTimeoutSeconds, templateDateFormat, templateTimeFormat, editorFontFamily, editorFontSize, uiFontFamily, uiFontSize, registryBounds, editorBlocks, currentLineColor, indentGrid, gridStep, gridAlpha, gridStyle, autoCompleteDelay, autoCompleteChars, closeCleanTransaction, afterNoResult, closeSide, fieldOrder, tabAsSpaces, tabWidth, showTabs, notices.copy(), sftp.copy(), checkUpdates, skippedVersion, vpnEngine, vpn2portPath, dockerPath,
+        editorOccurrences, occurrenceColor, literalColor, runHistorySize, sqlHistorySize, lastDirs.toMutableMap(), restoreWorkspace, tabsPlacement, fetchChunk, maxResultRows, grid.copy(), formatIndent, formatKeywords, formatTypes, formatFunctions, formatConstants, formatObjects, objectLists.toMutableMap(), connectTimeoutSeconds, templateDateFormat, templateTimeFormat, editorFontFamily, editorFontSize, uiFontFamily, uiFontSize, registryBounds, editorBlocks, currentLineColor, indentGrid, gridStep, gridAlpha, gridStyle, autoCompleteDelay, autoCompleteChars, closeCleanTransaction, afterNoResult, closeSide, fieldOrder, tabAsSpaces, tabWidth, showTabs, notices.copy(), sftp.copy(), checkUpdates, skippedVersion, vpn2portPath,
     )
 
     /** Показывать во вкладке-списке все объекты вида [kind] (по умолчанию все только исключения). */
@@ -349,9 +347,8 @@ object SettingsStore {
         try { write(current) } catch (_: Exception) { }
     }
 
-    /** Запоминает настройки раздела «VPN L2TP»; подписчики не уведомляются. */
-    fun rememberVpnTools(engine: VpnEngine, vpn2portPath: String, dockerPath: String) {
-        current.vpnEngine = engine.name; current.vpn2portPath = vpn2portPath; current.dockerPath = dockerPath
+    fun rememberVpn2port(path: String) {
+        current.vpn2portPath = path
         write(current)
     }
 

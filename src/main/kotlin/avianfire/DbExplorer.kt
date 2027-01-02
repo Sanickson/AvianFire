@@ -131,6 +131,7 @@ class DbExplorer(
 
     init {
         // диалоги туннелей (доверие отпечатку, пароль) показываются поверх активного окна
+        Vpns.ui = VpnWaiting
         Tunnels.ui = SwingTunnelUi { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow ?: owner }
     }
 
@@ -478,6 +479,12 @@ class DbExplorer(
 
     /** Все зарегистрированные базы (по порядку реестра), подключённые и нет. */
     fun allEntries(): List<DbEntry> = allDbNodes().map { it.userObject as DbEntry }
+
+    /** Удаляет VPN; базы, ходившие через пробросы над ними, переходят на прямой адрес, поэтому реестр сохраняется. */
+    fun removeVpns(vpns: List<VpnEntry>) {
+        vpns.forEach { Servers.removeVpn(it.id, allEntries()) }
+        save()
+    }
 
     /** Пароль базы: сохранённый или введённый в этом сеансе, иначе спрашивает; null при отказе. */
     fun passwordOrAsk(entry: DbEntry): String? = passwordFor(entry) ?: askPassword(entry)

@@ -118,10 +118,6 @@ object ServerDialogs {
     // ------------------------------------------------------------------------------------------ проброс
 
     fun editForward(parent: Window?, existing: PortForward?, template: PortForward? = null): PortForward? {
-        if (Servers.servers.isEmpty() && Servers.vpns.isEmpty()) {
-            JOptionPane.showMessageDialog(parent, t("srv.err.noServers.forward"), t("srv.title.addForward"), JOptionPane.INFORMATION_MESSAGE)
-            return null
-        }
         val src = existing ?: template
         val name = JTextField((src?.name.orEmpty().let { if (existing == null && template != null) "$it (${t("db.copySuffix")})" else it }), 24)
         val server = PickField(
@@ -175,7 +171,6 @@ object ServerDialogs {
             tunnelProblem(local.text) != null -> tunnelProblem(local.text)
             Servers.forwards.firstOrNull { it.id != existing?.id && it.fixedPort == local.text.trim().toInt() } != null ->
                 t("srv.err.tunnelPortUsed", Servers.forwards.first { it.id != existing?.id && it.fixedPort == local.text.trim().toInt() }.name)
-            Servers.vpns.any { it.port == local.text.trim().toInt() } -> t("vpn.err.portUsed")
             else -> portProblem(remotePort.text)
         }
         fun draft() = PortForward(
@@ -316,63 +311,6 @@ object ServerDialogs {
         if (existing == null) Servers.book().proxies += e
         Servers.save()
         return e
-    }
-
-    // ------------------------------------------------------------------------------------------ VPN
-
-    fun editVpn(parent: Window?, existing: VpnEntry?, template: VpnEntry? = null): VpnEntry? {
-        val src = existing ?: template
-        val name = JTextField((src?.name.orEmpty().let { if (existing == null && template != null) "$it (${t("db.copySuffix")})" else it }), 24)
-        val host = JTextField(src?.host.orEmpty())
-        val psk = Ui.passwordField(18, src?.let { SecretStore.app.get(it.pskSecretId) }.orEmpty())
-        // у копии порт пустой: два VPN на одном порту не поднимутся
-        val port = JTextField(existing?.port?.takeIf { it > 0 }?.toString().orEmpty(), 8)
-        val ping = JTextField((src?.ping ?: 60).toString(), 8)
-        val findPort = JButton(t("srv.forward.local.find")).apply {
-            addActionListener { runCatching { Servers.nextVpnPort() }.onSuccess { port.text = it.toString() } }
-        }
-        val g = FormGrid()
-        g.row(t("db.name"), name, 0)
-        g.row(t("vpn.host"), host)
-        g.row(t("vpn.psk"), psk)
-        g.row(t("vpn.port"), g.left(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
-            add(port); add(javax.swing.Box.createHorizontalStrut(6)); add(findPort)
-        }))
-        g.note(t("vpn.port.note"))
-        g.row(t("vpn.ping"), g.left(ping))
-        g.note(t("vpn.ping.note"))
-        g.heading(t("srv.login"))
-        val login = CredentialPanel(true, true, false, g) { parent }
-        src?.let { login.load(Credential(keychainId = it.keychainId, user = it.user, secretId = it.secretId), clone = existing == null) }
-        val dialog = ServerFormDialog(parent, t(if (existing == null) "vpn.add" else "vpn.edit"), g.panel)
-        fun portValue(): Int? = port.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull()?.takeIf { p -> p in 1..65535 } }
-        fun pingValue(): Int? = ping.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull()?.takeIf { s -> s == 0 || s in 5..3600 } }
-        val ok = dialog.show {
-            when {
-                name.text.isBlank() -> t("srv.err.name")
-                host.text.isBlank() -> t("vpn.err.host")
-                pingValue() == null -> t("vpn.err.ping")
-                psk.password.isEmpty() -> t("vpn.err.psk")
-                portValue() == null -> t("srv.err.port")
-                Servers.vpns.any { it.id != existing?.id && it.port > 0 && it.port == portValue() } -> t("vpn.err.portUsed")
-                else -> login.problem() ?: run {
-                    val (c, secrets) = login.draft()
-                    val secretId = runCatching { Servers.effective(c).secretId }.getOrDefault("")
-                    if (secretId.isEmpty() || secrets(secretId).isNullOrEmpty()) t("vpn.err.password") else null
-                }
-            }
-        }
-        if (!ok) return null
-        // у копии (шаблона) свои секреты: VpnEntry() даёт новые id
-        val v = existing ?: VpnEntry()
-        v.name = name.text.trim(); v.host = host.text.trim(); v.port = portValue() ?: 0; v.ping = pingValue() ?: 0
-        val c = Credential(keychainId = v.keychainId, user = v.user, secretId = v.secretId)
-        val saved = login.apply(c)
-        v.keychainId = c.keychainId; v.user = c.user; v.secretId = c.secretId
-        if (!(SecretStore.app.put(v.pskSecretId, String(psk.password)) && saved)) warnSecret(parent)
-        if (existing == null) Servers.book().vpns += v
-        Servers.save()
-        return v
     }
 
     // ------------------------------------------------------------------------------------------ связка ключей

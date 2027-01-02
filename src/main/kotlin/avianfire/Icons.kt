@@ -299,6 +299,15 @@ object Icons {
             "open-db" -> database(true).paintIcon(null, g, 0, 0)
             "connect" -> { database(true).paintIcon(null, g, 0, 0); badge(g, green) { g.drawLine(10, 9, 14, 12); g.drawLine(14, 12, 10, 15); g.drawLine(10, 9, 10, 15) } }
             "disconnect" -> { database(true).paintIcon(null, g, 0, 0); badge(g, red) { g.drawLine(9, 9, 15, 15); g.drawLine(15, 9, 9, 15) } }
+            // звено цепи с галочкой: проверить связь с другой программой
+            "check-link" -> {
+                g.color = blue; g.lineWidth(1.6f)
+                val straight = g.transform
+                g.rotate(-Math.PI / 4, 7.0, 7.0); g.drawRoundRect(0, 5, 8, 5, 5, 5); g.drawRoundRect(6, 5, 8, 5, 5, 5)
+                g.transform = straight
+                g.color = green; g.lineWidth(2.2f)
+                g.draw(Path2D.Double().apply { moveTo(9.0, 12.0); lineTo(11.0, 14.5); lineTo(15.0, 9.5) })
+            }
             "new-folder" -> { folder(false).paintIcon(null, g, 0, 0); badge(g, green) { g.drawLine(9, 12, 15, 12); g.drawLine(12, 9, 12, 15) } }
             "run-apply" -> {
                 // треугольник с чертой справа: выполнить и дочитать результат

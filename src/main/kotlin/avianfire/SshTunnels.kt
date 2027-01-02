@@ -416,8 +416,8 @@ class Tunnel internal constructor(val req: TunnelRequest) {
     private fun accessOf(p: ProxySpec): ProxySpec {
         if (p.vpnId.isEmpty()) return p
         ConnectGuard.step { s -> t("vpn.connectTimeout", p.host, s) }
-        val lease = vpn ?: ConnectGuard.preparing(p.host) { Vpns.acquire(p.vpnId, req.secrets) }.also { vpn = it }
-        return ProxySpec(ProxyKind.SOCKS5, "127.0.0.1", lease.port)
+        val lease = vpn ?: ConnectGuard.preparing(p.host) { Vpns.acquire(p.vpnId) }.also { vpn = it }
+        return ProxySpec(ProxyKind.SOCKS5, "127.0.0.1", lease.port, lease.socks.user, vpnId = p.vpnId)
     }
 
     private fun releaseVpn() { vpn?.close(); vpn = null }
@@ -505,7 +505,8 @@ class Tunnel internal constructor(val req: TunnelRequest) {
         return pairs.ifEmpty { throw TunnelException(t("tunnel.keyUnreadable", file.name, "")) }
     }
 
-    private fun secretOf(p: ProxySpec): String? = p.secretId.takeIf { it.isNotEmpty() }?.let { req.secrets(it) }
+    private fun secretOf(p: ProxySpec): String? =
+        if (p.vpnId.isNotEmpty()) vpn?.socks?.password else p.secretId.takeIf { it.isNotEmpty() }?.let { req.secrets(it) }
 
     /** Первая строка причины без служебных префиксов. */
     private fun reason(e: Throwable): String = generateSequence(e) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }

@@ -14,8 +14,8 @@ group = "avianfire"
 // на самом теге 1.1, дальше 1.1.1, 1.1.2 и так далее; без git или без тега просто 1.1.
 // В публичном репозитории истории нет, поэтому tools/publish.sh подставляет сюда готовое значение (fixedVersion).
 // Попадает в version.properties (AppVersion.kt), имя jar и пакеты jpackage.
-val baseVersion = "1.4"
-val fixedVersion: String? = "1.4"
+val baseVersion = "1.5"
+val fixedVersion: String? = "1.5"
 fun commitsSinceBaseTag(): Int? = try {
     val p = ProcessBuilder("git", "rev-list", "--count", "v$baseVersion..HEAD").directory(rootDir).redirectErrorStream(true).start()
     val text = p.inputStream.bufferedReader().readText().trim()

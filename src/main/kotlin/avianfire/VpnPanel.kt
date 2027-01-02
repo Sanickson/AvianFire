@@ -3,232 +3,311 @@ package avianfire
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.FlowLayout
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
 import java.awt.Window
 import javax.swing.BorderFactory
+import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JLabel
-import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
-import javax.swing.JSeparator
-import javax.swing.JTextArea
-import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
 import javax.swing.SwingWorker
 import javax.swing.Timer
 
-/** Раздел «VPN» окна «Базы данных»: записи L2TP/IPsec, подключение и отключение двойным щелчком, состояние на плитке. */
+/**
+ * Раздел «VPN L2TP» окна «Базы данных»: связь с программой vpn2port. Показывает VPN, используемые в AvianFire, и остальные, разрешённые
+ * ему в vpn2port; пока связи нет, говорит, что поставить. Настраивают, включают и выключают VPN в самом vpn2port.
+ */
 class VpnPanel(private val parent: () -> Window?) : JPanel(BorderLayout()) {
-    private val grid = TileGrid()
-    private val filter = TileFilter { signature = null; refresh() }
-    private val hint = JLabel().apply {
-        foreground = Color.GRAY; border = BorderFactory.createEmptyBorder(14, 16, 0, 0); verticalAlignment = SwingConstants.TOP
+    private val used = TileGrid()
+    private val other = TileGrid()
+    private val usedTitle = title("vpn.app.used")
+    private val otherTitle = title("vpn.app.available")
+    private val intro = wrapped(t("vpn.app.intro")).apply { border = BorderFactory.createEmptyBorder(8, 0, 0, 0) }
+    /** Что нашлось на компьютере; до первого поиска [searched] ложно. */
+    internal var program: VpnTools.Program? = null
+    internal var searched = false
+    private val programState = JLabel(" ")
+    private val programField = javax.swing.JTextField().apply {
+        toolTipText = t("vpn.app.command.tip")
+        // в поле всегда сохранённое: пустое означает «искать самим», найденное тогда видно подсказкой
+        text = SettingsStore.current.vpn2portPath
+        putClientProperty(com.formdev.flatlaf.FlatClientProperties.TEXT_FIELD_SHOW_CLEAR_BUTTON, true)
+        // сохраняется сразу: приложение могут закрыть, не уводя курсор из поля
+        document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent?) = saveCommand()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent?) = saveCommand()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent?) = saveCommand()
+        })
+        // а программа ищется, когда ввод закончен
+        addActionListener { probe() }
+        addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusLost(e: java.awt.event.FocusEvent) { if (!e.isTemporary) probe() }
+        })
     }
-    private var statuses: Map<String, VpnStatus> = emptyMap()
-    private val disconnecting = HashSet<String>()
-    private var polling = false
-    private var signature: String? = null
+    /** Что идёт сейчас или почему не вышло: под командой запуска, чтобы было видно сразу после нажатия. */
+    private val status = wrapped("")
+    /** Ответ приложения; `null`, пока не спрашивали или спросить не удалось. */
+    internal var remote: List<VpnRemote>? = null
+    private var asking = false
 
-    private val addButton = Ui.toolButton("add", t("action.add")) { edit(null) }
-    private val editButton = Ui.toolButton("edit", t("action.edit")) { selected()?.let { edit(it) } }
-    private val cloneButton = Ui.toolButton("clone", t("srv.clone")) { selected()?.let { edit(null, it) } }
-    private val deleteButton = Ui.toolButton("delete", t("action.delete")) { selected()?.let { delete(it) } }
-    private val connectButton = Ui.toolButton("connect", t("vpn.connect")) { selected()?.let { connect(it) } }
-    private val disconnectButton = Ui.toolButton("disconnect", t("vpn.disconnect")) { selected()?.let { disconnect(it) } }
-    private val copyButton = Ui.toolButton("copy", t("vpn.copy")) { selected()?.let { copy(it) } }
-    private val logButton = Ui.toolButton("info", t("vpn.log")) { selected()?.let { showLog(it) } }
-    private val settingsButton = Ui.toolButton("settings", t("vpn.settings")) { VpnSettingsDialog(parent()).isVisible = true }
+    private val openButton = Ui.toolButton("view-tabs", t("vpn.app.open")) { ask({ Vpns.app.show() }) {} }
+    /** Одна кнопка: ищет программу заново, связывается с ней (при необходимости запускает) и читает список. */
+    private val refreshButton = Ui.toolButton("check-link", t("vpn.app.connect")) { probe(); load(true) }
+    private val migrateButton = Ui.toolButton("export", t("vpn.app.transfer")) {
+        VpnMigrationDialog(parent()) { list -> list.forEach { Servers.removeVpn(it.id, ServerTiles.entries()) }; ServerTiles.changed() }.isVisible = true
+        load(false)
+    }
+
+    private fun title(key: String) = JLabel(t(key)).apply {
+        font = font.deriveFont(java.awt.Font.BOLD)
+        border = BorderFactory.createEmptyBorder(8, 16, 0, 0)
+    }
+
+    /** Обычный текст с переносом по ширине окна: у подписи с HTML ширину пришлось бы задавать числом. */
+    private fun wrapped(text: String) = javax.swing.JTextArea(text).apply {
+        lineWrap = true; wrapStyleWord = true; isEditable = false; isFocusable = false; isOpaque = false
+        font = javax.swing.UIManager.getFont("Label.font")
+        // без своих полей у текстовой области строки начинаются вровень с названием
+        margin = java.awt.Insets(0, 0, 0, 0); border = BorderFactory.createEmptyBorder()
+        // высота зависит от ширины, а та известна только после раскладки
+        addComponentListener(object : java.awt.event.ComponentAdapter() {
+            private var width = 0
+            override fun componentResized(e: java.awt.event.ComponentEvent) {
+                if (e.component.width != width) { width = e.component.width; SwingUtilities.invokeLater { revalidate() } }
+            }
+        })
+    }
+
+    /** Верхний блок: название, версия и действия в одну строку, под ними команда запуска. */
+    private fun programBlock() = JPanel(GridBagLayout()).apply {
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0, javax.swing.UIManager.getColor("Component.borderColor") ?: Color.LIGHT_GRAY),
+            BorderFactory.createEmptyBorder(8, 16, 10, 16),
+        )
+        val at = GridBagConstraints().apply { gridx = 0; weightx = 1.0; anchor = GridBagConstraints.WEST; fill = GridBagConstraints.HORIZONTAL }
+        add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+            add(JLabel("vpn2port").apply { font = font.deriveFont(java.awt.Font.BOLD, font.size2D + 4f) })
+            add(javax.swing.Box.createHorizontalStrut(10))
+            add(programState)
+            add(javax.swing.Box.createHorizontalStrut(14))
+            add(refreshButton); add(openButton)
+            add(Ui.toolButton("download", t("vpn.app.download")) { browse(VpnTools.DOWNLOAD) })
+            add(Ui.toolButton("info", t("vpn.app.about")) { VpnAboutDialog(parent()).isVisible = true })
+        }, at)
+        add(JPanel(BorderLayout(6, 0)).apply {
+            add(programField, BorderLayout.CENTER)
+            add(JButton("…").apply {
+                toolTipText = t("vpn.tool.choose")
+                addActionListener { SwingUtilities.getWindowAncestor(this)?.let { if (chooseProgram(it)) { programField.text = SettingsStore.current.vpn2portPath; probe(); load(true) } } }
+            }, BorderLayout.EAST)
+        }, at.apply { insets = java.awt.Insets(4, 0, 0, 0) })
+        add(status, at.apply { insets = java.awt.Insets(4, 0, 0, 0) })
+        add(intro, at.apply { insets = java.awt.Insets(0, 0, 0, 0) })
+    }
+
+    private fun say(text: String, color: Color) {
+        status.text = text
+        status.foreground = color
+        status.isVisible = text.isNotEmpty()
+        revalidate(); repaint()
+    }
+
+    private fun saveCommand() {
+        val typed = programField.text.trim()
+        if (typed == SettingsStore.current.vpn2portPath) return
+        runCatching { SettingsStore.rememberVpn2port(typed) }.onFailure { say(errorMessage(it), Color(0xC62828)) }
+        if (!Vpns.app.connected) say("", Color.GRAY)
+    }
+
+    /** Ищет программу в фоне: версию спрашивает запуск консольной. */
+    private fun probe() {
+        searched = false
+        render()
+        object : SwingWorker<Pair<VpnTools.Program?, String>, Unit>() {
+            override fun doInBackground() = VpnTools.program() to VpnTools.defaultPath().orEmpty()
+            override fun done() {
+                val (found, auto) = runCatching { get() }.getOrNull() ?: return
+                program = found
+                searched = true
+                programField.putClientProperty(com.formdev.flatlaf.FlatClientProperties.PLACEHOLDER_TEXT, auto.ifEmpty { t("vpn.app.command.tip") })
+                programField.repaint()
+                render()
+            }
+        }.execute()
+    }
+
+    /**
+     * Рядом с названием версия программы из поля; когда получить её не удалось или она стара, значок ошибки с причиной в подсказке.
+     * Запущена при этом может быть другая (связь идёт с запущенной): тогда сказано и это.
+     */
+    private fun showProgram() {
+        val connected = Vpns.app.connected
+        val running = Vpns.app.appVersion.takeIf { connected && it.isNotEmpty() }
+        val chosen = program?.version
+        val version = chosen ?: running.takeIf { !searched }
+        val other = running != null && searched && running != chosen
+        val problem = when {
+            !searched -> null
+            chosen == null -> t(if (program == null) "vpn.app.program.missing" else "vpn.app.program.noVersion")
+            VpnTools.tooOld(chosen) -> t("vpn.app.program.old", chosen, VpnTools.MIN_VERSION)
+            else -> null
+        }
+        val text = listOfNotNull(version?.let { t("vpn.tool.version", it) }, running?.takeIf { other }?.let { t("vpn.app.program.running", it) })
+        programState.text = if (text.isEmpty() && !searched) t("vpn.app.program.searching") else text.joinToString(" · ")
+        programState.icon = problem?.let { Icons.large("fail", 16) }
+        programState.toolTipText = problem ?: if (other) t("vpn.app.program.other") else if (connected) t("vpn.app.program.connected") else null
+        programState.foreground = when {
+            problem != null -> Color(0xC62828)
+            other -> Color(0xB07800)
+            connected -> Color(0x2E9E5B)
+            else -> Color.GRAY
+        }
+        openButton.isVisible = connected
+        status.isVisible = status.text.isNotBlank()
+        intro.isVisible = !connected && !Vpns.paired
+    }
 
     init {
-        fun gap() = JSeparator(SwingConstants.VERTICAL).apply { preferredSize = java.awt.Dimension(10, 24) }
-        val buttons = JPanel(FlowLayout(FlowLayout.LEFT, 2, 0)).apply {
-            add(addButton); add(editButton); add(cloneButton); add(deleteButton); add(gap())
-            add(connectButton); add(disconnectButton); add(copyButton); add(logButton); add(gap()); add(settingsButton)
+        val listBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+            border = BorderFactory.createEmptyBorder(8, 10, 0, 6)
+            add(migrateButton)
         }
-        val bar = JPanel(BorderLayout()).apply {
-            border = BorderFactory.createEmptyBorder(10, 10, 6, 10)
-            add(buttons, BorderLayout.WEST)
-            add(filter.withHelp(sectionHelpButton(Vpns.help())), BorderLayout.EAST)
-        }
-        grid.onActivate = { tile -> entry(tile)?.let { activate(it) } }
-        grid.onDelete = { tile -> entry(tile)?.let { delete(it) } }
-        grid.onSelect = { updateButtons() }
-        grid.menuFor = { tile ->
-            entry(tile)?.let { v ->
+        val top = JPanel(BorderLayout()).apply { add(programBlock(), BorderLayout.NORTH); add(listBar, BorderLayout.CENTER) }
+        val body = JPanel(GridBagLayout())
+        val at = GridBagConstraints().apply { gridx = 0; weightx = 1.0; fill = GridBagConstraints.HORIZONTAL; anchor = GridBagConstraints.NORTHWEST }
+        listOf<JComponent>(usedTitle, used, otherTitle, other).forEach { body.add(it, at) }
+        at.weighty = 1.0
+        body.add(JPanel(), at)
+        add(top, BorderLayout.NORTH)
+        add(JScrollPane(body).apply {
+            border = BorderFactory.createEmptyBorder()
+            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }, BorderLayout.CENTER)
+
+        used.onSelect = { tile -> if (tile != null) other.select(null); updateButtons() }
+        other.onSelect = { tile -> if (tile != null) used.select(null); updateButtons() }
+        used.onDelete = { selected()?.let { remove(it) } }
+        used.onActivate = { selected()?.let { ServerTiles.showUsage(parent(), it.name, usage(it)) } }
+        used.menuFor = {
+            selected()?.let { v ->
                 JPopupMenu().apply {
-                    add(Ui.item(t("vpn.connect")) { connect(v) }.apply { isEnabled = canConnect(v) })
-                    add(Ui.item(t(if (held(v)) "tunnels.releaseManual" else "vpn.disconnect")) { disconnect(v) }.apply { isEnabled = stateOf(v) == VpnState.ON || stateOf(v) == VpnState.BROKEN })
-                    add(Ui.item(t("vpn.copy")) { copy(v) }.apply { isEnabled = stateOf(v) == VpnState.ON })
-                    add(Ui.item(t("vpn.log")) { showLog(v) })
-                    addSeparator()
-                    add(Ui.item(t("action.edit")) { edit(v) }.apply { isEnabled = stateOf(v) == VpnState.OFF })
-                    add(Ui.item(t("srv.clone")) { edit(null, v) })
-                    add(Ui.item(t("action.delete")) { delete(v) }.apply { isEnabled = stateOf(v) == VpnState.OFF })
+                    add(Ui.item(t("srv.usage")) { ServerTiles.showUsage(parent(), v.name, usage(v)) })
+                    add(Ui.item(t("vpn.app.remove")) { remove(v) })
                 }
             }
         }
-        val scroll = JScrollPane(JPanel(BorderLayout()).apply { add(grid, BorderLayout.NORTH); add(hint, BorderLayout.CENTER) }).apply {
-            border = BorderFactory.createEmptyBorder()
-            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-        }
-        add(bar, BorderLayout.NORTH)
-        add(scroll, BorderLayout.CENTER)
-        refresh()
-        // раз в секунду отсчёт времени подключения, раз в три секунды опрос состояния
-        var tick = 0
-        val timer = Timer(1000) { if (isShowing) { refresh(); if (++tick % 3 == 0) poll() } }.apply { start() }
+        render()
+        // состояния меняются в vpn2port: пока раздел на экране и связь есть, переспрашиваем
+        val timer = Timer(3000) { if (isShowing && Vpns.app.connected) load(false, quiet = true) }.apply { start() }
         addHierarchyListener {
-            if (it.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && isShowing) poll()
             if (it.changeFlags and java.awt.event.HierarchyEvent.DISPLAYABILITY_CHANGED.toLong() != 0L && !isDisplayable) timer.stop()
         }
     }
 
-    private fun entry(tile: Tile): VpnEntry? = Servers.vpns.firstOrNull { it.id == tile.id }
-    private fun selected(): VpnEntry? = grid.selected?.let { entry(it) }
+    private fun selected(): VpnEntry? = used.selected?.let { Servers.vpn(it.id as String) }
 
-    private fun stateOf(v: VpnEntry): VpnState =
-        if (v.id in disconnecting) VpnState.DISCONNECTING else if (Vpns.connecting(v.id) != null) VpnState.CONNECTING else statuses[v.id]?.state ?: VpnState.OFF
+    private fun usage(v: VpnEntry): UsageGroups = listOf(
+        t("srv.used.list.forwards") to Servers.forwards.filter { it.vpnId == v.id }.map { it.name },
+        t("srv.used.list.sshServers") to Servers.servers.filter { it.vpnId == v.id }.map { it.name },
+        t("srv.used.list.dbServers") to Servers.dbServers.filter { it.vpnId == v.id }.map { it.name },
+    )
 
-    private fun tileOf(v: VpnEntry): Tile {
-        // состояние показывает цвет значка, как у туннелей: серый, жёлтый, зелёный, красный; метка в углу: кто поднял
-        val sub: String; val color: Color; val badge: String?
-        when (stateOf(v)) {
-            VpnState.OFF -> { sub = "${v.loginUser}@${v.host}"; color = Color(0x9AA0A6); badge = null }
-            VpnState.CONNECTING -> { sub = t("vpn.state.connecting", Vpns.connecting(v.id) ?: 0); color = Color(0xE0A800); badge = null }
-            VpnState.DISCONNECTING -> { sub = t("vpn.state.disconnecting"); color = Color(0xE0A800); badge = null }
-            VpnState.ON -> {
-                // без подключений и без ручного режима VPN ждёт отключения: отсчёт вместо адреса
-                val left = Vpns.idleLeft(v.id)
-                sub = when {
-                    left == null -> t("vpn.state.on", (statuses[v.id]?.port ?: 0).toString()) + " · " + Vpns.via(v.id)
-                    left > 0 -> t("vpn.state.idle", left)
-                    else -> t("vpn.state.disconnecting")
-                }
-                color = Color(if (left == null) 0x2E9E5B else 0xE0A800)
-                badge = if (left == null) Vpns.badge(v.id) else "A"
-            }
-            VpnState.BROKEN -> { sub = t("vpn.state.broken") + " · " + Vpns.via(v.id); color = Color(0xC62828); badge = "!" }
-        }
-        return Tile(v.id, v.name, sub, TileGlyph.SHIELD, color, badge = badge)
+    private fun remove(v: VpnEntry) {
+        val usage = Servers.Usage(dbServers = Servers.dbServers.count { it.vpnId == v.id }, servers = Servers.servers.count { it.vpnId == v.id }, forwards = Servers.forwards.count { it.vpnId == v.id })
+        if (!ServerDialogs.confirmDelete(parent(), v.name, usage, "vpn.confirmDeleteUsed")) return
+        Servers.removeVpn(v.id, ServerTiles.entries())
+        ServerTiles.changed()
+        render()
     }
 
+    /** Показ раздела: спрашивает приложение, только если доступ уже давали. */
     fun refresh() {
-        val all = Servers.vpns.sortedBy { it.name.lowercase() }.map { tileOf(it) }
-        val tiles = all.filter { filter.matches(it) }
-        grid.highlight = filter.field.text.trim()
-        val sig = tiles.joinToString("|") { "${it.id}/${it.title}/${it.subtitle}/${it.accent.rgb}/${it.badge}" }
-        if (sig != signature) { signature = sig; grid.setTiles(tiles) }
-        hint.text = "<html><body style='width:420px'>${if (all.isNotEmpty()) t("srv.filter.none") else Vpns.help()}</body></html>"
-        hint.isVisible = tiles.isEmpty()
+        probe()
+        render()
+        if (Vpns.paired) load(false)
+    }
+
+    private fun load(requested: Boolean, quiet: Boolean = false) {
+        if (!requested && !Vpns.paired) return render()
+        ask({ Vpns.app.list() }, quiet) { remote = it }
+    }
+
+    private fun <T> ask(work: () -> T, quiet: Boolean = false, done: (T) -> Unit) {
+        if (asking) return
+        asking = true
+        if (!quiet) { say(t("vpn.app.asking"), Color.GRAY); refreshButton.isEnabled = false }
+        object : SwingWorker<T, Unit>() {
+            override fun doInBackground() = work()
+            override fun done() {
+                asking = false
+                refreshButton.isEnabled = true
+                try {
+                    done(get())
+                    say("", Color.GRAY)
+                } catch (e: Exception) {
+                    remote = null
+                    say(if (e.cause is VpnCancelled) "" else errorMessage(e.cause ?: e), Color(0xC62828))
+                }
+                render()
+            }
+        }.execute()
+    }
+
+    private var signature = ""
+
+    internal fun render() {
+        val known = remote
+        val entries = Servers.vpns.sortedBy { it.name.lowercase() }
+        val usedTiles = entries.map { v ->
+            val r = known?.firstOrNull { it.id == v.appId }
+            val count = usage(v).sumOf { it.second.size }
+            val where = if (count == 0) t("vpn.app.unused") else t("vpn.app.usedBy", count)
+            val sub = when {
+                v.legacy -> t("vpn.app.legacy")
+                known != null && r == null -> t("vpn.app.noAccess")
+                r != null && r.name != v.name -> t("vpn.app.remoteName", r.name) + " · " + where
+                else -> where
+            }
+            val bad = v.legacy || known != null && r == null
+            Tile(v.id, v.name, sub, TileGlyph.SHIELD, colorOf(r?.status, bad), badge = if (bad) "!" else null)
+        }
+        val otherTiles = known.orEmpty().filter { r -> entries.none { it.appId == r.id } }.sortedBy { it.name.lowercase() }
+            .map { Tile(it.id, it.name, t("vpn.app.state.${it.status.ifEmpty { "off" }}"), TileGlyph.SHIELD, colorOf(it.status, false)) }
+        showProgram()
+        usedTitle.isVisible = usedTiles.isNotEmpty()
+        used.isVisible = usedTiles.isNotEmpty()
+        otherTitle.isVisible = otherTiles.isNotEmpty()
+        other.isVisible = otherTiles.isNotEmpty()
+        val sig = (usedTiles + otherTiles).joinToString("|") { "${it.id}/${it.title}/${it.subtitle}/${it.accent.rgb}" } + "#${usedTiles.size}"
+        if (sig != signature) {
+            signature = sig
+            val inOther = other.selectedId
+            used.setTiles(usedTiles)
+            other.setTiles(otherTiles)
+            // выделение одно на два списка
+            if (inOther != null && otherTiles.any { it.id == inOther }) { other.select(inOther); used.select(null) } else if (usedTiles.isNotEmpty()) other.select(null)
+            revalidate(); repaint()
+        }
         updateButtons()
     }
 
-    /** Опрос состояния VPN в фоне; пока предыдущий не ответил, новый не запускается. */
-    private fun poll() {
-        if (polling || Servers.vpns.isEmpty()) return
-        polling = true
-        object : SwingWorker<Map<String, VpnStatus>, Unit>() {
-            override fun doInBackground() = Vpns.statuses()
-            override fun done() {
-                polling = false
-                statuses = get().filterKeys { it !in disconnecting }
-                refresh()
-            }
-        }.execute()
-    }
+    private fun colorOf(status: String?, bad: Boolean) = Color(
+        when {
+            bad -> 0xC62828
+            status == "connected" -> 0x2E9E5B
+            status == "connecting" || status == "waiting" -> 0xE0A800
+            status == "failed" -> 0xC62828
+            else -> 0x9AA0A6
+        },
+    )
 
     private fun updateButtons() {
-        val v = selected()
-        val state = v?.let { stateOf(it) }
-        editButton.isEnabled = state == VpnState.OFF
-        cloneButton.isEnabled = v != null
-        deleteButton.isEnabled = state == VpnState.OFF
-        connectButton.isEnabled = v != null && canConnect(v)
-        disconnectButton.isEnabled = state == VpnState.ON || state == VpnState.BROKEN
-        copyButton.isEnabled = state == VpnState.ON
-        logButton.isEnabled = v != null
-    }
-
-    /** Отключён, оборван или поднят только подключениями (тогда «Подключить» включает ручной режим). */
-    private fun canConnect(v: VpnEntry): Boolean = when (stateOf(v)) {
-        VpnState.OFF, VpnState.BROKEN -> true
-        VpnState.ON -> Vpns.idleLeft(v.id)?.let { it > 0 } ?: !Vpns.isManual(v.id)
-        else -> false
-    }
-
-    /** Включён вручную и им пользуются подключения: закрыть можно только ручной режим. */
-    private fun held(v: VpnEntry): Boolean = stateOf(v) == VpnState.ON && Vpns.isManual(v.id) && Vpns.users(v.id) > 0
-
-    /** Двойной щелчок, как у туннелей: выключенный и оборванный подключаются, у остальных переключается ручной режим. */
-    private fun activate(v: VpnEntry) {
-        if (canConnect(v)) connect(v) else if (stateOf(v) == VpnState.ON) disconnect(v)
-    }
-
-    private fun connect(v: VpnEntry) {
-        if (!canConnect(v)) return
-        if (stateOf(v) == VpnState.ON) { Vpns.keep(v.id); refresh(); return }
-        statuses = statuses - v.id
-        // секреты читаются здесь, в потоке интерфейса: хранилище может спросить мастер-пароль
-        val password = SecretStore.app.get(v.loginSecretId)
-        val psk = SecretStore.app.get(v.pskSecretId)
-        if (password == null || psk == null) return error(SecretStore.app.lastError ?: t("vpn.err.secret"))
-        object : SwingWorker<Int, Unit>() {
-            override fun doInBackground() = Vpns.connect(v, password, psk)
-            override fun done() {
-                try {
-                    statuses = statuses + (v.id to VpnStatus(VpnState.ON, get()))
-                } catch (e: Exception) {
-                    statuses = statuses - v.id
-                    error(errorMessage(e.cause ?: e))
-                }
-                refresh()
-            }
-        }.execute()
-        // отметка «подключение» появляется, когда фоновый поток начал работу
-        Timer(100) { refresh() }.apply { isRepeats = false; start() }
-    }
-
-    private fun disconnect(v: VpnEntry) {
-        // включённый вручную, которым пользуются: снимается только ручной режим, отключится вместе с последним подключением
-        if (held(v)) { Vpns.unkeep(v.id); refresh(); return }
-        val users = Vpns.users(v.id)
-        if (users > 0 && JOptionPane.showConfirmDialog(parent(), t("vpn.confirmDisconnect", v.name, users), t("vpn.disconnect"), JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return
-        if (!disconnecting.add(v.id)) return
-        refresh()
-        object : SwingWorker<Unit, Unit>() {
-            override fun doInBackground() { Vpns.disconnect(v.id) }
-            override fun done() {
-                disconnecting -= v.id
-                try { get(); statuses = statuses - v.id } catch (e: Exception) { error(errorMessage(e.cause ?: e)) }
-                refresh()
-            }
-        }.execute()
-    }
-
-    private fun error(text: String) = JOptionPane.showMessageDialog(parent(), text, t("vpn.title"), JOptionPane.ERROR_MESSAGE)
-
-    private fun copy(v: VpnEntry) {
-        val port = statuses[v.id]?.port ?: return
-        java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection("127.0.0.1:$port"), null)
-    }
-
-    private fun showLog(v: VpnEntry) {
-        // записи сторожа читаются из контейнера: в фоне
-        object : SwingWorker<String, Unit>() {
-            override fun doInBackground() = listOf(Vpns.log(v.id).trim(), Vpns.watchLog(v.id).trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
-            override fun done() {
-                val area = JTextArea(get().ifBlank { t("vpn.log.empty") }, 22, 80).apply { isEditable = false }
-                JOptionPane.showMessageDialog(parent(), JScrollPane(area), "${t("vpn.log")}: ${v.name}", JOptionPane.PLAIN_MESSAGE)
-            }
-        }.execute()
-    }
-
-    private fun delete(v: VpnEntry) {
-        if (stateOf(v) != VpnState.OFF) return
-        if (ServerTiles.deleteVpn(parent(), v)) refresh()
-    }
-
-    private fun edit(existing: VpnEntry?, template: VpnEntry? = null) {
-        if (existing != null && stateOf(existing) != VpnState.OFF) return
-        if (ServerDialogs.editVpn(parent(), existing, template) != null) refresh()
+        migrateButton.isVisible = Servers.vpns.any { it.legacy }
+        // панель у списка нужна только ради переноса
+        migrateButton.parent?.isVisible = migrateButton.isVisible
     }
 }

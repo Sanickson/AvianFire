@@ -22,6 +22,8 @@ fun main() {
         window.isVisible = true
         SingleInstance.onShowRequest { bringToFront(window) }
         UpdateCheck.checkIfStale()
+        // настройки VPN из прежних версий: перенести в vpn2port или удалить
+        if (Servers.vpns.any { it.legacy }) VpnMigrationDialog(window, window::removeVpns).isVisible = true
     }
 }
 

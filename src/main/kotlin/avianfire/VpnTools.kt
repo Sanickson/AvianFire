@@ -1,91 +1,94 @@
 package avianfire
 
 import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 
-/** Чем поднимать VPN L2TP: [AUTO] берёт vpn2port, если он есть, иначе Docker. */
-enum class VpnEngine { AUTO, VPN2PORT, DOCKER }
-
-/**
- * Поиск программ для VPN L2TP на этом компьютере: `vpn2port` (своя утилита, docs/ssh/vpn.md) и `docker`. Путь, указанный пользователем,
- * важнее поиска. Все функции, кроме [engine] и [compareVersions], могут запускать процессы: не вызывать из потока интерфейса.
- */
+/** Где программа `vpn2port` и её сокет. Путь, указанный пользователем, важнее поиска. */
 object VpnTools {
-    /** Страница, где скачать vpn2port. */
+    /** Страница, где скачать vpn2port. Нужна версия 1.0 или новее: с неё есть сокет для других программ. */
     const val DOWNLOAD = "https://github.com/Sanickson/vpn2port/releases"
-    /** Старее не годится: в 0.1 на macOS консольной программы внутри `.app` не было. */
-    const val MIN_VERSION = "0.1.3"
+    /** Описание программы (README репозитория). */
+    const val ABOUT = "https://github.com/Sanickson/vpn2port#readme"
+    const val MIN_VERSION = "1.0"
 
-    /** [version] `null`: файл есть, но на `-version` не ответил как vpn2port. */
-    class Vpn2port(val path: String, val version: String?) {
-        val usable: Boolean get() = version != null && compareVersions(version, MIN_VERSION) >= 0
-    }
-
-    enum class DockerState { NOT_FOUND, STOPPED, RUNNING }
-
-    class Docker(val path: String?, val state: DockerState)
+    /** Найденная программа; [version] `null`, если узнать её не удалось. */
+    class Program(val path: String, val version: String?)
 
     private val os = System.getProperty("os.name", "").lowercase()
     private val windows = os.startsWith("windows")
-
-    val engine: VpnEngine get() = runCatching { VpnEngine.valueOf(SettingsStore.current.vpnEngine) }.getOrDefault(VpnEngine.AUTO)
+    private val mac = "mac" in os
+    private val home = System.getProperty("user.home")
 
     /** Приложение, запущенное не из терминала, не видит в PATH каталогов Homebrew: они добавлены. */
-    private fun dirs(): List<String> =
-        System.getenv("PATH").orEmpty().split(File.pathSeparator) + listOf("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
-
     private fun search(name: String): String? {
         val file = if (windows) "$name.exe" else name
-        return dirs().asSequence().map { File(it, file) }.firstOrNull { it.isFile && it.canExecute() }?.absolutePath
+        val dirs = System.getenv("PATH").orEmpty().split(File.pathSeparator) + listOf("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+        return dirs.asSequence().map { File(it, file) }.firstOrNull { it.isFile && it.canExecute() }?.absolutePath
     }
 
-    /** Выбранный на macOS пакет `.app` это папка: программа лежит внутри. */
-    fun resolve(chosen: File): File =
-        if (chosen.isDirectory && chosen.name.endsWith(".app")) File(chosen, "Contents/MacOS/vpn2port") else chosen
-
-    fun dockerPath(): String? = SettingsStore.current.dockerPath.ifBlank { null } ?: search("docker")
-
+    /** Программа с окном: на macOS пакет `.app`, иначе исполняемый файл `vpn2port-app`. */
     fun vpn2portPath(): String? {
-        SettingsStore.current.vpn2portPath.ifBlank { null }?.let { return it }
-        val bundled = if ("mac" in os) {
-            listOf("/Applications", System.getProperty("user.home") + "/Applications")
-                .map { File("$it/vpn2port.app/Contents/MacOS/vpn2port") }.firstOrNull { it.isFile && it.canExecute() }?.absolutePath
-        } else null
-        return bundled ?: search("vpn2port")
+        SettingsStore.current.vpn2portPath.ifBlank { null }?.let { return command(it) }
+        return defaultPath()
     }
 
-    fun vpn2port(): Vpn2port? {
-        val path = vpn2portPath() ?: return null
-        val answer = output(listOf(path, "-version"), 5)?.takeIf { it.first == 0 }?.second?.trim()
-        return Vpn2port(path, answer?.takeIf { it.startsWith("vpn2port ") }?.removePrefix("vpn2port ")?.trim())
+    /** Введённое пользователем: путь или имя команды, которая ищется в PATH. */
+    fun command(typed: String): String {
+        val text = typed.trim().let { if (it.startsWith("~/")) home + it.drop(1) else it }
+        val app = appOf(File(text)).path
+        return if ('/' in text || '\\' in text) app else search(app) ?: app
     }
 
-    fun docker(): Docker {
-        val path = dockerPath()?.takeIf { File(it).canExecute() } ?: return Docker(dockerPath(), DockerState.NOT_FOUND)
-        val running = output(listOf(path, "info"), 15)?.first == 0
-        return Docker(path, if (running) DockerState.RUNNING else DockerState.STOPPED)
+    /** Где программа найдётся сама, когда путь не указан. */
+    fun defaultPath(): String? {
+        val bundled = if (mac) listOf("/Applications", "$home/Applications").map { File("$it/vpn2port.app") }.firstOrNull { it.isDirectory }?.path else null
+        return bundled ?: search("vpn2port-app")
     }
 
-    /** Числа по частям; пометка `-dev` не учитывается, непонятная часть считается нулём. */
-    fun compareVersions(a: String, b: String): Int {
-        fun parts(v: String) = v.removeSuffix("-dev").split('.').map { it.toIntOrNull() ?: 0 }
-        val x = parts(a); val y = parts(b)
-        for (i in 0 until maxOf(x.size, y.size)) {
-            val d = x.getOrElse(i) { 0 }.compareTo(y.getOrElse(i) { 0 })
-            if (d != 0) return d
+    /** Любой выбранный файл vpn2port приводится к программе с окном: прежняя настройка указывала на консольную внутри `.app`. */
+    fun appOf(chosen: File): File {
+        generateSequence(chosen) { it.parentFile }.firstOrNull { it.name.endsWith(".app") }?.let { return it }
+        val console = chosen.name == "vpn2port" || chosen.name == "vpn2port.exe"
+        return if (console) File(chosen.parentFile, chosen.name.replace("vpn2port", "vpn2port-app")) else chosen
+    }
+
+    /** Ищет программу и спрашивает версию у консольной, лежащей рядом. Запускает процесс: не из потока интерфейса. */
+    fun program(): Program? {
+        val path = vpn2portPath()?.takeIf { File(it).exists() } ?: return null
+        val app = File(path)
+        val console = if (app.isDirectory) File(app, "Contents/MacOS/vpn2port") else File(app.parentFile, app.name.replace("vpn2port-app", "vpn2port"))
+        val version = runCatching {
+            val p = ProcessBuilder(console.path, "-version").redirectErrorStream(true).start()
+            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); null }
+            else p.inputStream.bufferedReader().readText().trim().takeIf { it.startsWith("vpn2port ") }?.removePrefix("vpn2port ")
+        }.getOrNull()
+        return Program(path, version)
+    }
+
+    /** Старее [MIN_VERSION]; пометка `-dev` не учитывается. */
+    fun tooOld(version: String): Boolean {
+        val parts = version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val min = MIN_VERSION.split('.').map { it.toInt() }
+        for (i in 0 until maxOf(parts.size, min.size)) {
+            val d = parts.getOrElse(i) { 0 }.compareTo(min.getOrElse(i) { 0 })
+            if (d != 0) return d < 0
         }
-        return 0
+        return false
     }
 
-    /** Код возврата и вывод; `null`, если не запустилась или не уложилась в [seconds]. */
-    private fun output(command: List<String>, seconds: Long): Pair<Int, String>? = runCatching {
-        val p = ProcessBuilder(command).redirectErrorStream(true).start()
-        val out = StringBuffer()
-        val reader = thread(isDaemon = true) { runCatching { p.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } } }
-        runCatching { p.outputStream.close() }
-        if (!p.waitFor(seconds, TimeUnit.SECONDS)) { p.destroyForcibly(); return null }
-        reader.join(1000)
-        p.exitValue() to out.toString()
-    }.getOrNull()
+    /** Сокет для программ в папке настроек vpn2port. */
+    fun appSocket(): java.nio.file.Path {
+        val dir = when {
+            mac -> File("$home/Library/Application Support")
+            windows -> File(System.getenv("APPDATA") ?: "$home/AppData/Roaming")
+            else -> File(System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() } ?: "$home/.config")
+        }
+        return File(dir, "vpn2port/api.sock").toPath()
+    }
+
+    /** Запускает программу без окна: так запущенная, она сама выходит, оставшись без дела. */
+    fun launchApp() {
+        val path = vpn2portPath() ?: throw IllegalStateException(t("vpn.err.noVpn2port"))
+        val command = if (path.endsWith(".app")) listOf("open", "-a", path, "--args", "--for-client") else listOf(path, "--for-client")
+        ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    }
 }

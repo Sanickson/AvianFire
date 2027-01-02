@@ -213,6 +213,8 @@ class MainWindow : JFrame("AvianFire"), ObjectActions {
     private val scriptCounters = IdentityHashMap<DbEntry, Int>()
     private val explorer = DbExplorer(this, ::addEditor, ::confirmDisconnect, this)
 
+    fun removeVpns(vpns: List<VpnEntry>) = explorer.removeVpns(vpns)
+
     // рабочий стол: базы, у которых вкладки прошлого раза уже восстановлены (до этого сохранять нельзя: затрётся сохранённое)
     private val workspaceReady = java.util.Collections.newSetFromMap(IdentityHashMap<DbEntry, Boolean>())
     private val workspaceSaved = IdentityHashMap<DbEntry, WorkspaceDb>()

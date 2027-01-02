@@ -43,9 +43,11 @@ class Choice<T : Any>(
     val usage: (T) -> UsageGroups,
     val empty: String,
     val id: (T) -> String,
+    /** Своё окно выбора вместо [ChoiceDialog]. */
+    val picker: ((Window?, T?) -> T?)? = null,
 ) {
     /** Тот же список с другим набором записей (например, без самой правимой). */
-    fun withRows(r: () -> List<T>) = Choice(title, r, tile, add, edit, delete, clone, usage, empty, id)
+    fun withRows(r: () -> List<T>) = Choice(title, r, tile, add, edit, delete, clone, usage, empty, id, picker)
 }
 
 /** Окно выбора записи ([Choice]). Возвращает выбранную запись или `null`, если окно закрыли без выбора. */
@@ -166,7 +168,7 @@ class PickField<T : Any>(
             override fun mouseClicked(e: java.awt.event.MouseEvent) { if (state.isEnabled && e.clickCount == 2) button.doClick() }
         })
         button.addActionListener {
-            val chosen = ChoiceDialog.pick(owner(), choice, value)
+            val chosen = choice.picker?.let { it(owner(), value) } ?: if (choice.picker == null) ChoiceDialog.pick(owner(), choice, value) else null
             if (chosen != null) { set(chosen); onChange() }
         }
         show()
@@ -406,28 +408,14 @@ object ServerTiles {
         { ServerDialogs.editProxy(it, null) }, { w, p -> ServerDialogs.editProxy(w, p) }, ::deleteProxy, { w, x -> ServerDialogs.editProxy(w, null, x) }, ::usageOfProxy, t("srv.empty.proxies"), { it.id },
     )
 
+    /** VPN выбирают из списка приложения vpn2port ([VpnPickDialog]): заводят и правят их там. */
     val vpns = Choice<VpnEntry>(
         t("vpn.pick"), { Servers.vpns.sortedBy { it.name.lowercase() } }, ::vpn,
-        { ServerDialogs.editVpn(it, null) }, { w, v -> ServerDialogs.editVpn(w, v) }, ::deleteVpn, { w, x -> ServerDialogs.editVpn(w, null, x) }, ::usageOfVpn, Vpns.help(), { it.id },
+        { null }, { _, _ -> }, { _, _ -> false }, { _, _ -> null }, { emptyList() }, "", { it.id },
+        picker = { w, v -> VpnPickDialog.pick(w, v) },
     )
 
-    fun vpn(v: VpnEntry): Tile = Tile(v.id, v.name, "${v.loginUser}@${v.host}", TileGlyph.SHIELD, Color(0x2F7D4F))
-
-    fun usageOfVpn(v: VpnEntry): UsageGroups = listOf(
-        t("srv.used.list.forwards") to Servers.forwards.filter { it.vpnId == v.id }.map { it.name },
-        t("srv.used.list.sshServers") to Servers.servers.filter { it.vpnId == v.id }.map { it.name },
-        t("srv.used.list.dbServers") to Servers.dbServers.filter { it.vpnId == v.id }.map { it.name },
-    )
-
-    fun deleteVpn(owner: Window?, v: VpnEntry): Boolean {
-        val usage = Servers.Usage(dbServers = Servers.dbServers.count { it.vpnId == v.id }, servers = Servers.servers.count { it.vpnId == v.id }, forwards = Servers.forwards.count { it.vpnId == v.id })
-        if (!ServerDialogs.confirmDelete(owner, v.name, usage, "vpn.confirmDeleteUsed")) return false
-        Servers.removeVpn(v.id, entries())
-        // контейнер мог остаться поднятым туннелями: убирается в фоне
-        Thread { runCatching { Vpns.disconnect(v.id) } }.start()
-        changed()
-        return true
-    }
+    fun vpn(v: VpnEntry): Tile = Tile(v.id, v.name, "", TileGlyph.SHIELD, Color(0x2F7D4F))
 
     val dbServers = Choice<DbServer>(
         t("srv.pick.dbServer"), { Servers.dbServers.sortedBy { it.name.lowercase() } }, ::dbServer,
